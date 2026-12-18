@@ -443,16 +443,11 @@ struct SettingsTab: View {
                 } header: {
                     Text("注入脚本")
                 } footer: {
-                    Text("重放默认关闭：它会在 10 分钟内复用一次站点自己的 next-action 请求刷新用量，属于对站点的主动请求，可能触发风控。")
+                    Text("两个开关都保持关闭即可：不会向站点发任何额外请求，用量只在页面自己请求时被动读取，最安全。打开「自动重放」才会每 10 分钟复用一次站点自己的 next-action 请求，可能增加风控风险。")
                 }
 
-                Section("用量历史") {
-                    if browser.history.isEmpty {
-                        Text("暂无记录").font(.footnote).foregroundColor(.secondary)
-                    } else {
-                        UsageBars(points: browser.history).frame(height: 70)
-                        Button("清空历史") { browser.clearHistory() }
-                    }
+                Section("用量") {
+                    UsageBar(percent: browser.usage)
                 }
 
                 Section("诊断") {
@@ -471,7 +466,7 @@ struct SettingsTab: View {
                 }
 
                 Section("关于") {
-                    Text("MuseBox 0.1.0 · 站点无关的 WebView 增强容器（默认只读，主动请求需手动打开）")
+                    Text("MuseBox 0.1.0 · 站点无关的 WebView 增强容器（默认只读，不主动发送请求）")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -509,23 +504,36 @@ struct UsageRing: View {
     }
 }
 
-struct UsageBars: View {
-    let points: [UsagePoint]
+struct UsageBar: View {
+    let percent: Double?
 
     var body: some View {
-        GeometryReader { geo in
-            let recent = Array(points.suffix(24))
-            let slot = geo.size.width / CGFloat(max(recent.count, 1))
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(recent) { point in
+        let value = min(max(percent ?? 0, 0), 100)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("本周已用")
+                    .font(.subheadline)
+                Spacer()
+                Text(percent.map { "\(Int($0))%" } ?? "--")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundColor(barColor(value))
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.18))
                     Capsule()
-                        .fill(barColor(point.percent))
-                        .frame(width: max(slot - 2, 2),
-                               height: max(4, geo.size.height * CGFloat(min(max(point.percent, 0), 100)) / 100))
+                        .fill(barColor(value))
+                        .frame(width: max(6, geo.size.width * CGFloat(value) / 100))
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .frame(height: 8)
+            if percent == nil {
+                Text("还没读到用量：在网页里打开 设置 → General → Usage 后回来点底部「用量」")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
         }
+        .padding(.vertical, 2)
     }
 
     private func barColor(_ value: Double) -> Color {
