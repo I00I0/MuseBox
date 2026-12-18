@@ -19,11 +19,34 @@ struct ContentView: View {
 struct WebViewContainer: UIViewRepresentable {
     let webView: WKWebView
 
-    func makeUIView(context: Context) -> WKWebView {
-        return webView
+    func makeUIView(context: Context) -> WebViewHost {
+        let host = WebViewHost()
+        host.attach(webView)
+        return host
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WebViewHost, context: Context) {
+        uiView.attach(webView)
+    }
+}
+
+/// 承载当前 WKWebView；切号重建 WebView 时把旧的换下来、新的装上去
+final class WebViewHost: UIView {
+    private weak var current: WKWebView?
+
+    func attach(_ wv: WKWebView) {
+        guard current !== wv else { return }
+        current?.removeFromSuperview()
+        wv.frame = bounds
+        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(wv)
+        current = wv
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        current?.frame = bounds
+    }
 }
 
 // MARK: - 浏览
@@ -304,6 +327,7 @@ struct AccountsTab: View {
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             let wasCurrent = (store.currentID == account.id)
+                            browser.forgetAccount(account.id)
                             store.remove(account)
                             if wasCurrent {
                                 browser.reloadForCurrentAccount()
@@ -502,8 +526,8 @@ struct SettingsTab: View {
     }
 
     private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.1"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "3"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
         return "\(short) (\(build))"
     }
 }

@@ -7,7 +7,7 @@ final class BrowserController: NSObject, ObservableObject {
     static let shared = BrowserController()
 
     let store = AccountStore.shared
-    let webView: WKWebView
+    @Published private(set) var webView: WKWebView
 
     @Published var usage: Double?
     @Published var history: [UsagePoint] = []
@@ -21,14 +21,11 @@ final class BrowserController: NSObject, ObservableObject {
     private var usageFile: URL
     private var replayTimer: Timer?
     private var switching = false
+    private var stores: [UUID: WKWebsiteDataStore] = [:]
+    private var activeAccountID: UUID?
 
     private override init() {
-        let config = WKWebViewConfiguration()
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.websiteDataStore = .default()
-        let scriptController = WKUserContentController()
-        config.userContentController = scriptController
-        webView = WKWebView(frame: .zero, configuration: config)
+        _webView = Published(initialValue: WKWebView())
 
         let fm = FileManager.default
         let dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -37,16 +34,6 @@ final class BrowserController: NSObject, ObservableObject {
 
         super.init()
 
-        scriptController.add(self, name: "muse")
-        scriptController.addUserScript(WKUserScript(source: InjectJS.textSelect,
-                                                    injectionTime: .atDocumentStart,
-                                                    forMainFrameOnly: true))
-        scriptController.addUserScript(WKUserScript(source: InjectJS.pageBridge,
-                                                    injectionTime: .atDocumentEnd,
-                                                    forMainFrameOnly: true))
-        webView.navigationDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
-        webView.scrollView.keyboardDismissMode = .none
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(keyboardWillHide),
                                                name: UIResponder.keyboardWillHideNotification,
@@ -70,6 +57,37 @@ final class BrowserController: NSObject, ObservableObject {
 
         loadUsageHistory()
         startReplayTimer()
+        activeAccountID = store.currentID
+        webView = makeWebView(for: store.currentAccount)
+    }
+
+    /// 每个账号一个独立的非持久 WKWebsiteDataStore；没有账号时用系统默认存储
+    private func dataStore(for accountID: UUID?) -> WKWebsiteDataStore {
+        guard let id = accountID else { return .default() }
+        if let existing = stores[id] { return existing }
+        let created = WKWebsiteDataStore.nonPersistent()
+        stores[id] = created
+        return created
+    }
+
+    private func makeWebView(for account: Account?) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.websiteDataStore = dataStore(for: account?.id)
+        let scriptController = WKUserContentController()
+        config.userContentController = scriptController
+        scriptController.add(self, name: "muse")
+        scriptController.addUserScript(WKUserScript(source: InjectJS.textSelect,
+                                                    injectionTime: .atDocumentStart,
+                                                    forMainFrameOnly: true))
+        scriptController.addUserScript(WKUserScript(source: InjectJS.pageBridge,
+                                                    injectionTime: .atDocumentEnd,
+                                                    forMainFrameOnly: true))
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = self
+        view.allowsBackForwardNavigationGestures = true
+        view.scrollView.keyboardDismissMode = .none
+        return view
     }
 
     @objc private func keyboardWillHide() {
@@ -102,9 +120,10 @@ final class BrowserController: NSObject, ObservableObject {
     func ensureStarted() {
         guard webView.url == nil else { return }
         if let account = store.currentAccount, !account.cookies.isEmpty {
-            applyCookies(account.cookies) { [weak self] in self?.loadHome() }
+            restoreCookies(account.cookies, into: webView.configuration.websiteDataStore) { [weak self] in
+                self?.loadHome()
+            }
         } else {
-            // 没有存档就沿用 WebKit 自己的持久 cookie，不要清空
             loadHome()
         }
     }
@@ -128,45 +147,50 @@ final class BrowserController: NSObject, ObservableObject {
 
     // MARK: - 账号切换 + cookie 快照
 
-    /// 切号：存档当前账号 cookie → 清旧页面本地存储 → 换目标账号 cookie/IndexedDB → 回站点首页
+    /// 切号：存档旧账号 cookie → 换用目标账号独立的 Store/WebView 并回填 cookie → 回站点首页
     func switchTo(_ account: Account) {
-        if account.id == store.currentID, webView.url != nil {
+        if account.id == store.currentID, activeAccountID == account.id, webView.url != nil {
             snapshotCurrent {}
             status = "已是当前账号 \(account.emoji) \(account.name)"
             return
         }
         guard !switching else { return }
         switching = true
-        webView.stopLoading()
         snapshotCurrent { [weak self] in
             guard let self = self else { return }
-            let swap: () -> Void = { [weak self] in
+            let latest = self.store.accounts.first(where: { $0.id == account.id }) ?? account
+            let newWeb = self.makeWebView(for: latest)
+            self.restoreCookies(latest.cookies, into: newWeb.configuration.websiteDataStore) { [weak self] in
                 guard let self = self else { return }
-                self.applyCookies(account.cookies, wipeStorage: true) { [weak self] in
-                    guard let self = self else { return }
-                    self.store.select(account.id)
-                    self.status = "已切换到 \(account.emoji) \(account.name)"
-                    self.loadHome(reloadCache: true)
-                    self.switching = false
-                }
-            }
-            if self.webView.url != nil {
-                self.webView.evaluateJavaScript("try{localStorage.clear();sessionStorage.clear();}catch(e){}") { _, _ in swap() }
-            } else {
-                swap()
+                self.webView = newWeb
+                self.activeAccountID = latest.id
+                self.store.select(latest.id)
+                self.status = "已切换到 \(latest.emoji) \(latest.name)"
+                self.loadHome(reloadCache: true)
+                self.switching = false
             }
         }
     }
 
-    /// 删除当前账号后调用：清掉旧会话并按新的当前账号重新加载
+    /// 删除当前账号后调用：换成新当前账号（或访客）的 Store/WebView 并重新加载
     func reloadForCurrentAccount() {
         guard !switching else { return }
         switching = true
-        webView.stopLoading()
-        applyCookies(store.currentAccount?.cookies ?? [], wipeStorage: true) { [weak self] in
-            self?.loadHome(reloadCache: true)
-            self?.switching = false
+        let target = store.currentAccount
+        let newWeb = makeWebView(for: target)
+        restoreCookies(target?.cookies ?? [], into: newWeb.configuration.websiteDataStore) { [weak self] in
+            guard let self = self else { return }
+            self.webView = newWeb
+            self.activeAccountID = target?.id
+            self.status = ""
+            self.loadHome(reloadCache: true)
+            self.switching = false
         }
+    }
+
+    /// 账号被删除时释放它占用的内存数据存储
+    func forgetAccount(_ id: UUID) {
+        stores.removeValue(forKey: id)
     }
 
     func snapshotCurrent(completion: @escaping () -> Void) {
@@ -176,35 +200,30 @@ final class BrowserController: NSObject, ObservableObject {
         }
         let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
         cookieStore.getAllCookies { [weak self] cookies in
-            guard let self = self else {
+            let finish = {
+                guard let self = self else {
+                    completion()
+                    return
+                }
+                let records = cookies.compactMap { CookieRecord($0) }
+                self.store.mutate(id: id) { account in
+                    account.cookies = records
+                }
                 completion()
-                return
             }
-            let records = cookies.compactMap { CookieRecord($0) }
-            self.store.mutate(id: id) { account in
-                account.cookies = records
-            }
-            completion()
+            if Thread.isMainThread { finish() } else { DispatchQueue.main.async(execute: finish) }
         }
     }
 
-    private func applyCookies(_ records: [CookieRecord], wipeStorage: Bool = false, completion: @escaping () -> Void) {
-        let dataStore = webView.configuration.websiteDataStore
-        let cookieStore = dataStore.httpCookieStore
-        var types: Set<String> = [WKWebsiteDataTypeCookies]
-        if wipeStorage {
-            types.insert(WKWebsiteDataTypeLocalStorage)
-            types.insert(WKWebsiteDataTypeIndexedDBDatabases)
+    private func restoreCookies(_ records: [CookieRecord], into store: WKWebsiteDataStore, completion: @escaping () -> Void) {
+        let cookieStore = store.httpCookieStore
+        let group = DispatchGroup()
+        for record in records {
+            guard let cookie = record.httpCookie else { continue }
+            group.enter()
+            cookieStore.setCookie(cookie) { group.leave() }
         }
-        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
-            let group = DispatchGroup()
-            for record in records {
-                guard let cookie = record.httpCookie else { continue }
-                group.enter()
-                cookieStore.setCookie(cookie) { group.leave() }
-            }
-            group.notify(queue: .main) { completion() }
-        }
+        group.notify(queue: .main) { completion() }
     }
 
     // MARK: - 注入控制
