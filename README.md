@@ -1,63 +1,96 @@
-MuseBox
-MuseBox 是一个面向 iOS 的独立 WebView 增强容器应用：在原生壳里运行 muse.ai，并补齐移动端浏览器不方便做的几件事——多账号切换、用量显示、文件/文本带入、暂停与文本选择解锁。
+# MuseBox
+
+MuseBox 是一个面向 iOS 的独立 WebView 增强容器应用：在原生壳里运行 [muse.ai](https://muse.ai)，并补齐移动端浏览器不方便做的几件事——多账号切换、用量显示、文件/文本带入、暂停与文本选择解锁。
+
 - 最低系统：iOS 15.0（iPhone / iPad）
 - 技术栈：SwiftUI + WKWebView
 - 无第三方依赖、无分析 SDK、无联网上报
 - 安装方式：未签名 IPA，通过 TrollStore（巨魔）安装
-功能
-多账号管理
+
+---
+
+## 功能
+
+### 多账号管理
 - 账号列表保存在本机，每个账号独立保存一份 cookie 快照
-- 切换账号时自动完成：存档当前 cookie → 清空站点数据 → 回填目标账号 cookie → 清 localStorage / sessionStorage → 刷新页面
+- 切换账号时自动完成：存档当前 cookie → 清空站点数据 → 回填目标账号 cookie → 清 `localStorage` / `sessionStorage` → 刷新页面
 - 支持新建、编辑（名称 / emoji / 备注）、删除、左滑操作
 - 不保存账号密码，登录凭据只以 cookie 形式留在本机
-用量显示
-- 从同源网络响应中识别用量百分比（percentUsed 等字段），页面文案（「已用 xx%」）作为兜底
+
+### 用量显示
+- 从同源网络响应中识别用量百分比（`percentUsed` 等字段），页面文案（「已用 xx%」）作为兜底
 - 右上角圆环实时显示当前用量，≥70% 橙色、≥90% 红色
-- 每次记录写入本机 usage.json，设置页可查看最近 24 次变化的条形图并一键清空
+- 每次记录写入本机 `usage.json`，设置页可查看最近 24 次变化的条形图并一键清空
 - 「设置 → 自动重放请求刷新用量」默认关闭；开启后按 10 分钟间隔复用站点自己的请求刷新一次，输入过程中自动延后
-内容带入
-- 文件：通过系统文件选择器选取文件（单个 ≤ 20 MB，可多选），注入到页面的上传控件
-- 文本：打开文本面板输入/粘贴内容，一键填入当前页面的输入框或聊天框
-阅读与操作体验
-- 解除文本选中限制：允许长按选中、复制页面文本，不劫持页面事件原型
-- 暂停 / 恢复：一键停止脚本的用量采集与自动刷新，同时暂停页面内 <video> / <audio> 播放
-- 站点可配置：站点地址在设置页填写并持久化，默认 https://muse.ai 亦可改为其他地址
+
+### 内容带入
+- **文件**：通过系统文件选择器选取文件（单个 ≤ 20 MB，可多选），注入到页面的上传控件
+- **文本**：打开文本面板输入/粘贴内容，一键填入当前页面的输入框或聊天框
+
+### 阅读与操作体验
+- **解除文本选中限制**：允许长按选中、复制页面文本，不劫持页面事件原型
+- **暂停 / 恢复**：一键停止脚本的用量采集与自动刷新，同时暂停页面内 `<video>` / `<audio>` 播放
+- **站点可配置**：站点地址在设置页填写并持久化，默认 `https://muse.ai` 亦可改为其他地址
 - 底部工具栏：文件 · 文本 · 暂停/继续 · 用量 · 刷新
-界面
+
+---
+
+## 界面
+
 应用分为三个标签页：
-标签
-内容
-浏览
-顶部当前账号 + 状态栏 + 用量圆环；中间网页；底部五个快捷按钮
-账号
-账号列表（左侧 emoji、名称、cookie 条数、创建时间、备注），右上角 + 添加
-设置
-站点地址、注入脚本开关（文本选中 / 自动刷新 / 暂停）、用量历史、数据统计、关于
-使用
-1. 首次打开，进入「设置」，填写站点地址（默认 https://muse.ai），点「加载 / 重新加载站点」。
-2. 到「账号」页点右上角 + 添加一个账号，自动设为当前账号。
+
+| 标签 | 内容 |
+| --- | --- |
+| 浏览 | 顶部当前账号 + 状态栏 + 用量圆环；中间网页；底部五个快捷按钮 |
+| 账号 | 账号列表（左侧 emoji、名称、cookie 条数、创建时间、备注），右上角 `+` 添加 |
+| 设置 | 站点地址、注入脚本开关（文本选中 / 自动刷新 / 暂停）、用量历史、数据统计、关于 |
+
+---
+
+## 使用
+
+1. 首次打开，进入「设置」，填写站点地址（默认 `https://muse.ai`），点「加载 / 重新加载站点」。
+2. 到「账号」页点右上角 `+` 添加一个账号，自动设为当前账号。
 3. 回到「浏览」，在页面里正常登录。
 4. 需要多账号时，再添加新账号并点击切换；切换时当前登录态会自动存到原账号名下。
 5. 需要带入文件或文本时，用底部「文件」/「文本」按钮。
 6. 想看用量时，保持页面在前台即可；右上角圆环会随页面请求自动更新。
-构建
-项目使用 XcodeGen 生成工程，project.yml 为唯一配置源。
-GitHub Actions（推荐，无需 Mac）
-仓库已内置 .github/workflows/build-ipa.yml：
-1. 打开仓库 Actions → 选择 build-ipa → Run workflow
+
+---
+
+## 构建
+
+项目使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 生成工程，`project.yml` 为唯一配置源。
+
+### GitHub Actions（推荐，无需 Mac）
+
+仓库已内置 `.github/workflows/build-ipa.yml`：
+
+1. 打开仓库 **Actions** → 选择 `build-ipa` → **Run workflow**
 2. 等待 macOS runner 完成（约 2~4 分钟）
-3. 在运行记录底部 Artifacts 下载 MuseBox-ipa
-4. 解压得到 MuseBox.ipa，传到手机用 TrollStore 安装
-也可以直接推送 main 分支触发构建。
-本地 macOS
+3. 在运行记录底部 **Artifacts** 下载 `MuseBox-ipa`
+4. 解压得到 `MuseBox.ipa`，传到手机用 TrollStore 安装
+
+也可以直接推送 `main` 分支触发构建。
+
+### 本地 macOS
+
+```bash
 # 依赖：Xcode、xcodegen、ldid
 brew install xcodegen
 # ldid 从 https://github.com/ProcursusTeam/ldid/releases 获取
 
 ./scripts/build_ipa.sh              # 产物：out/MuseBox.ipa
 ./scripts/build_ipa.sh com.abc.app  # 自定义 Bundle ID
-脚本流程：xcodegen generate → xcodebuild -sdk iphoneos 无签名构建 → 拷贝到 Payload/ → ldid -S 注入 entitlements → 打包 IPA。
-目录结构
+```
+
+脚本流程：`xcodegen generate` → `xcodebuild -sdk iphoneos` 无签名构建 → 拷贝到 `Payload/` → `ldid -S` 注入 entitlements → 打包 IPA。
+
+---
+
+## 目录结构
+
+```
 MuseBox/
 ├── Sources/
 │   ├── App.swift                 # 入口
@@ -73,21 +106,30 @@ MuseBox/
 ├── scripts/build_ipa.sh          # macOS 本地出包脚本
 ├── .github/workflows/build-ipa.yml
 └── project.yml                   # XcodeGen 工程定义
-隐私与数据
-项目
-说明
-数据存储位置
-本机 Application Support/musebox.json（账号、cookie、站点地址）与 usage.json（用量历史）
-是否上传
-否。应用内没有 URLSession 上报逻辑，只有 WKWebView 访问你填写的站点
-系统权限
-无。entitlements 为空字典，不申请相册、定位、通讯录等任何权限
-页面脚本
-仅对填入的站点主文档注入；网络 hook 只处理同源请求，不发跨域请求
-已知限制
-- iOS 上 WKWebView 共用同一个网站数据存储，切号依赖 cookie 快照 + 清理 localStorage；若站点将来把会话放进 IndexedDB，切号可能需要重新登录。
+```
+
+---
+
+## 隐私与数据
+
+| 项目 | 说明 |
+| --- | --- |
+| 数据存储位置 | 本机 `Application Support/musebox.json`（账号、cookie、站点地址）与 `usage.json`（用量历史） |
+| 是否上传 | 否。应用内没有 `URLSession` 上报逻辑，只有 WKWebView 访问你填写的站点 |
+| 系统权限 | 无。entitlements 为空字典，不申请相册、定位、通讯录等任何权限 |
+| 页面脚本 | 仅对填入的站点主文档注入；网络 hook 只处理同源请求，不发跨域请求 |
+
+---
+
+## 已知限制
+
+- iOS 上 WKWebView 共用同一个网站数据存储，切号依赖 cookie 快照 + 清理 `localStorage`；若站点将来把会话放进 IndexedDB，切号可能需要重新登录。
 - 用量识别依赖站点响应中出现用量字段或页面文案，站点改版后可能暂时读不到，但不会影响正常浏览。
 - 自动刷新用量默认关闭，开启后属于以当前账号身份向站点发请求，请按需使用。
 - 文件带入走 base64 注入，超大文件会占用较多内存，不建议超过 20 MB。
-版本
+
+---
+
+## 版本
+
 - 0.1.0 — 首个版本：多账号切换、用量显示与历史、文件/文本带入、暂停恢复、文本选中解锁、官方图标、GitHub Actions 自动出包。
