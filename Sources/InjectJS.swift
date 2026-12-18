@@ -56,7 +56,7 @@ enum InjectJS {
 
       function parsePercent(text) {
         if (!text) return null;
-        var m = text.match(/"percentUsed"\s*:\s*(\d+(?:\.\d+)?)/);
+        var m = text.match(/\\{0,2}"?(?:percentUsed|percent_used|usedPercent|used_percent|usagePercent|usage_percent)\\?"?\s*:\s*\\?"?(-?\d{1,3}(?:\.\d+)?)/i);
         if (!m) return null;
         var v = parseFloat(m[1]);
         return (v >= 0 && v <= 100) ? v : null;
@@ -67,8 +67,8 @@ enum InjectJS {
         var v = parsePercent(text);
         if (v !== null) { send(v, 'dom'); return; }
         var pats = [
-          /(?:used|已用|已使用|用量)\D{0,16}?(\d{1,3}(?:\.\d+)?)\s*%/i,
-          /(\d{1,3}(?:\.\d+)?)\s*%\s*(?:used|已用|已使用)/i
+          /(?:已用|已使用|用量|额度|used)\D{0,12}?(\d{1,3}(?:\.\d+)?)\s*%/i,
+          /(\d{1,3}(?:\.\d+)?)\s*%\D{0,8}?(?:used|已用|已使用)/i
         ];
         for (var i = 0; i < pats.length; i++) {
           var m = text.match(pats[i]);
@@ -91,9 +91,74 @@ enum InjectJS {
       document.addEventListener('focusin', function (e) { editableFocused = isEditable(e.target); }, true);
       document.addEventListener('focusout', function () { editableFocused = false; }, true);
 
+      function scanStorage() {
+        try {
+          for (var i = 0; i < localStorage.length; i++) {
+            var k = localStorage.key(i);
+            if (!k || k.indexOf('__muse') === 0) continue;
+            var v = localStorage.getItem(k);
+            if (!v || v.length > 200000 || v.indexOf('percent') < 0) continue;
+            var pv = parsePercent(v);
+            if (pv !== null) { send(pv, 'storage'); return; }
+          }
+        } catch (e) {}
+      }
+
       function scanAll() {
         if (window.__musePaused || document.hidden || isTyping()) return;
-        try { scanText(document.body ? document.body.innerText : ''); } catch (e) {}
+        try {
+          var body = document.body ? (document.body.textContent || '') : '';
+          if (body.length > 60000) body = body.slice(-60000);
+          scanText(body);
+        } catch (e) {}
+        scanStorage();
+      }
+
+      function peekText(resp, cb) {
+        try {
+          var r = typeof resp.clone === 'function' ? resp.clone() : resp;
+          if (r.body && typeof r.body.getReader === 'function' && typeof TextDecoder === 'function') {
+            var reader = r.body.getReader();
+            var chunks = [];
+            var total = 0;
+            var done = false;
+            var finish = function () {
+              if (done) return;
+              done = true;
+              var text = '';
+              try {
+                var len = 0, i;
+                for (i = 0; i < chunks.length; i++) len += chunks[i].byteLength || chunks[i].length || 0;
+                var out = new Uint8Array(len), off = 0;
+                for (i = 0; i < chunks.length; i++) {
+                  out.set(chunks[i], off);
+                  off += chunks[i].byteLength || chunks[i].length || 0;
+                }
+                text = new TextDecoder('utf-8').decode(out.subarray(0, 262144));
+              } catch (e) {}
+              cb(text);
+            };
+            var pump = function () {
+              reader.read().then(function (res) {
+                if (res.done) { finish(); return; }
+                var v = res.value;
+                if (v) {
+                  total += v.byteLength || v.length || 0;
+                  chunks.push(v);
+                }
+                if (total >= 262144) {
+                  try { reader.cancel(); } catch (e) {}
+                  finish();
+                  return;
+                }
+                pump();
+              }).catch(function () { finish(); });
+            };
+            pump();
+          } else {
+            r.text().then(function (t) { cb(t || ''); }).catch(function () {});
+          }
+        } catch (e) {}
       }
 
       function headerVal(headers, name) {
@@ -129,34 +194,38 @@ enum InjectJS {
             if (!interesting) return promise;
 
             var action = headerVal(init.headers, 'next-action') || headerVal(input && input.headers, 'next-action');
-            var bodyPromise;
-            if (init.body != null) {
-              bodyPromise = Promise.resolve(typeof init.body === 'string' ? init.body : null);
-            } else if (input && typeof input.clone === 'function') {
-              bodyPromise = input.clone().text().catch(function () { return null; });
-            } else {
-              bodyPromise = Promise.resolve(null);
-            }
 
             promise.then(function (resp) {
               try {
                 if (!resp || typeof resp.clone !== 'function') return;
-                var clen = parseInt(resp.headers.get('content-length') || '0', 10);
-                if (clen > 600000) return;
-                resp.clone().text().then(function (t) {
-                  if (!t || t.length > 600000) return;
+                var ctype = '';
+                try { ctype = String(resp.headers.get('content-type') || '').toLowerCase(); } catch (e) {}
+                if (ctype.indexOf('image/') === 0 || ctype.indexOf('video/') === 0 || ctype.indexOf('audio/') === 0 || ctype.indexOf('font/') === 0) return;
+                // 只读响应流前 256KB 就取消，避免把长聊天流整段缓存导致页面卡顿
+                peekText(resp, function (t) {
+                  if (!t) return;
                   var pv = parsePercent(t);
                   if (pv !== null) send(pv, 'fetch'); else scanText(t);
-                  if (method === 'POST' && action && t.indexOf('percentUsed') >= 0) {
-                    bodyPromise.then(function (b) {
-                      if (b == null) return;
-                      try {
-                        localStorage.setItem('__museUsageAction', action);
-                        localStorage.setItem('__museUsageBody', b);
-                      } catch (e) {}
-                    });
+                  if (method === 'POST' && action && /percentUsed|percent_used|usagePercent|usage_percent/i.test(t)) {
+                    try {
+                      var bp;
+                      if (init.body != null) {
+                        bp = Promise.resolve(typeof init.body === 'string' ? init.body : null);
+                      } else if (input && typeof input.clone === 'function') {
+                        bp = input.clone().text().catch(function () { return null; });
+                      } else {
+                        bp = Promise.resolve(null);
+                      }
+                      bp.then(function (b) {
+                        if (b == null) return;
+                        try {
+                          localStorage.setItem('__museUsageAction', action);
+                          localStorage.setItem('__museUsageBody', b);
+                        } catch (e) {}
+                      });
+                    } catch (e) {}
                   }
-                }).catch(function () {});
+                });
               } catch (e) {}
             }).catch(function () {});
           } catch (e) {}
@@ -252,11 +321,11 @@ enum InjectJS {
         }
       };
 
-      setInterval(scanAll, 5000);
+      setInterval(scanAll, 15000);
       document.addEventListener('visibilitychange', function () {
         if (!document.hidden) scanAll();
       });
-      setTimeout(scanAll, 1500);
+      setTimeout(scanAll, 2000);
     })();
     """#
 }

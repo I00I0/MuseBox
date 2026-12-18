@@ -45,10 +45,22 @@ final class BrowserController: NSObject, ObservableObject {
                                                     forMainFrameOnly: true))
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        webView.scrollView.keyboardDismissMode = .interactive
+        webView.scrollView.keyboardDismissMode = .none
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(keyboardWillHide),
+                                               name: UIResponder.keyboardWillHideNotification,
+                                               object: nil)
 
         loadUsageHistory()
         startReplayTimer()
+    }
+
+    @objc private func keyboardWillHide() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.webView.setNeedsLayout()
+            self.webView.layoutIfNeeded()
+        }
     }
 
     // MARK: - 导航

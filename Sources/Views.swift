@@ -58,6 +58,7 @@ struct BrowserTab: View {
             Divider()
             bottomBar
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .onAppear { browser.ensureStarted() }
         .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {

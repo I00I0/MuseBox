@@ -6,7 +6,7 @@ final class AccountStore: ObservableObject {
 
     @Published private(set) var accounts: [Account] = []
     @Published var currentID: UUID?
-    @Published var homeURL: String = "" {
+    @Published var homeURL: String = "https://muse.ai" {
         didSet { if homeURL != oldValue { persist() } }
     }
 
