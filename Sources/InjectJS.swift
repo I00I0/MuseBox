@@ -56,9 +56,9 @@ enum InjectJS {
 
       function parsePercent(text) {
         if (!text) return null;
-        var m = text.match(/\\{0,2}"?(?:percentUsed|percent_used|usedPercent|used_percent|usagePercent|usage_percent)\\?"?\s*:\s*\\?"?(-?\d{1,3}(?:\.\d+)?)/i);
+        var m = text.match(/\\{0,2}"?([a-zA-Z_]*percent[a-zA-Z_]*)\\?"?\s*:\s*\\?"?(-?\d{1,3}(?:\.\d+)?)/i);
         if (!m) return null;
-        var v = parseFloat(m[1]);
+        var v = parseFloat(m[2]);
         return (v >= 0 && v <= 100) ? v : null;
       }
 
@@ -67,8 +67,8 @@ enum InjectJS {
         var v = parsePercent(text);
         if (v !== null) { send(v, 'dom'); return; }
         var pats = [
-          /(?:已用|已使用|用量|额度|used)\D{0,12}?(\d{1,3}(?:\.\d+)?)\s*%/i,
-          /(\d{1,3}(?:\.\d+)?)\s*%\D{0,8}?(?:used|已用|已使用)/i
+          /(?:已用|已使用|用量|利用|额度|本[周週]|used|usage|limit)\D{0,16}?(\d{1,3}(?:\.\d+)?)\s*%/i,
+          /(\d{1,3}(?:\.\d+)?)\s*%\D{0,16}?(?:used|已用|已使用|of (?:your )?(?:free )?weekly|of free|剩余)/i
         ];
         for (var i = 0; i < pats.length; i++) {
           var m = text.match(pats[i]);
@@ -77,6 +77,19 @@ enum InjectJS {
             if (x >= 0 && x <= 100) { send(x, 'dom'); return; }
           }
         }
+      }
+
+      var lastProbeAt = 0;
+      function probe(text, where) {
+        try {
+          var m = /percent|usage|quota|remaining|credit|额度|用量/i.exec(text);
+          if (!m) return;
+          var now = Date.now();
+          if (now - lastProbeAt < 1500) return;
+          lastProbeAt = now;
+          var start = Math.max(0, m.index - 90);
+          post({ type: 'probe', text: where + ' :: ' + text.slice(start, start + 260) });
+        } catch (e) {}
       }
 
       function isEditable(el) {
@@ -104,13 +117,29 @@ enum InjectJS {
         } catch (e) {}
       }
 
-      function scanAll() {
-        if (window.__musePaused || document.hidden || isTyping()) return;
+      function scanBars() {
+        try {
+          var bars = document.querySelectorAll('[role="progressbar"], progress, [aria-valuenow]');
+          for (var i = 0; i < bars.length; i++) {
+            var el = bars[i];
+            var now = el.getAttribute ? el.getAttribute('aria-valuenow') : null;
+            if (now == null && el.tagName === 'PROGRESS') now = el.value;
+            if (now == null) continue;
+            var n = parseFloat(now);
+            if (n >= 0 && n <= 100) { send(n, 'bar'); return; }
+          }
+        } catch (e) {}
+      }
+
+      function scanAll(force) {
+        if (window.__musePaused || document.hidden) return;
+        if (!force && isTyping()) return;
         try {
           var body = document.body ? (document.body.textContent || '') : '';
           if (body.length > 60000) body = body.slice(-60000);
           scanText(body);
         } catch (e) {}
+        scanBars();
         scanStorage();
       }
 
@@ -189,8 +218,12 @@ enum InjectJS {
             var u = new URL(reqUrl, location.href);
             if (u.origin !== location.origin) return promise;
             var path = u.pathname + u.search;
-            var interesting = (method === 'POST' && u.pathname === '/') ||
-              /usage|subscription|quota|billing|percent/i.test(path);
+            if (u.pathname.indexOf('/_next/static/') === 0 || u.pathname.indexOf('/images/') === 0 || u.pathname.indexOf('/favicon') === 0) return promise;
+            if (/\.(js|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|mp4|webm|m3u8)(\?|$)/i.test(u.pathname)) return promise;
+            var isRsc = false;
+            try { isRsc = u.searchParams.has('_rsc') || headerVal(init.headers, 'rsc') === '1'; } catch (e) {}
+            var interesting = isRsc || method === 'POST' ||
+              /api|usage|subscription|quota|billing|settings|account|credit|plan|limit|percent/i.test(path);
             if (!interesting) return promise;
 
             var action = headerVal(init.headers, 'next-action') || headerVal(input && input.headers, 'next-action');
@@ -205,7 +238,7 @@ enum InjectJS {
                 peekText(resp, function (t) {
                   if (!t) return;
                   var pv = parsePercent(t);
-                  if (pv !== null) send(pv, 'fetch'); else scanText(t);
+                  if (pv !== null) send(pv, 'fetch'); else { scanText(t); probe(t, path); }
                   if (method === 'POST' && action && /percentUsed|percent_used|usagePercent|usage_percent/i.test(t)) {
                     try {
                       var bp;
@@ -232,6 +265,47 @@ enum InjectJS {
           return promise;
         };
       }
+
+      try {
+        var xhrOpen = XMLHttpRequest.prototype.open;
+        var xhrSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (m, url) {
+          try {
+            this.__museMethod = String(m || 'GET').toUpperCase();
+            this.__museUrl = String(url || '');
+          } catch (e) {}
+          return xhrOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          try {
+            this.addEventListener('load', function () {
+              try {
+                if (this.__museUrl) {
+                  var xu = new URL(this.__museUrl, location.href);
+                  if (xu.origin !== location.origin) return;
+                }
+                var rt = this.responseType;
+                var t = '';
+                if (rt === '' || rt === 'text') t = this.responseText || '';
+                else if (rt === 'json' && this.response) t = JSON.stringify(this.response);
+                if (!t || t.length > 400000) return;
+                var xv = parsePercent(t);
+                if (xv !== null) send(xv, 'xhr');
+                else scanText(t);
+                if (this.__museUrl && /usage|percent|quota|limit|credit|settings|subscription/i.test(this.__museUrl)) {
+                  probe(t, 'xhr ' + this.__museUrl);
+                }
+              } catch (e) {}
+            });
+          } catch (e) {}
+          return xhrSend.apply(this, arguments);
+        };
+      } catch (e) {}
+
+      window.__museScanNow = function () {
+        scanAll(true);
+        return true;
+      };
 
       window.__museReplayUsage = function () {
         if (window.__musePaused || !rawFetch) return false;

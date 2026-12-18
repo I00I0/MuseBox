@@ -17,9 +17,11 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var paused = false
     @Published var textSelectEnabled = true
     @Published var replayEnabled = false
+    @Published var probeText = ""
 
     private var usageFile: URL
     private var replayTimer: Timer?
+    private var switching = false
 
     private override init() {
         let config = WKWebViewConfiguration()
@@ -50,6 +52,18 @@ final class BrowserController: NSObject, ObservableObject {
                                                selector: #selector(keyboardWillHide),
                                                name: UIResponder.keyboardWillHideNotification,
                                                object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(saveCurrentCookies),
+                                               name: UIApplication.willResignActiveNotification,
+                                               object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(saveCurrentCookies),
+                                               name: UIApplication.didEnterBackgroundNotification,
+                                               object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(saveCurrentCookies),
+                                               name: UIApplication.willTerminateNotification,
+                                               object: nil)
 
         loadUsageHistory()
         startReplayTimer()
@@ -63,18 +77,23 @@ final class BrowserController: NSObject, ObservableObject {
         }
     }
 
+    @objc private func saveCurrentCookies() {
+        snapshotCurrent {}
+    }
+
     // MARK: - 导航
 
     func ensureStarted() {
         guard webView.url == nil else { return }
-        if let account = store.currentAccount {
+        if let account = store.currentAccount, !account.cookies.isEmpty {
             applyCookies(account.cookies) { [weak self] in self?.loadHome() }
         } else {
+            // 没有存档就沿用 WebKit 自己的持久 cookie，不要清空
             loadHome()
         }
     }
 
-    func loadHome() {
+    func loadHome(reloadCache: Bool = false) {
         let raw = store.homeURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty else {
@@ -82,7 +101,9 @@ final class BrowserController: NSObject, ObservableObject {
             return
         }
         status = "加载 \(host)"
-        webView.load(URLRequest(url: url))
+        var request = URLRequest(url: url)
+        if reloadCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
+        webView.load(request)
     }
 
     func reload() {
@@ -91,22 +112,44 @@ final class BrowserController: NSObject, ObservableObject {
 
     // MARK: - 账号切换 + cookie 快照
 
-    /// 切号：先把当前账号的 cookie 存档，再清空 cookie 写入目标账号的，最后刷新页面。
+    /// 切号：存档当前账号 cookie → 清旧页面本地存储 → 换目标账号 cookie/IndexedDB → 回站点首页
     func switchTo(_ account: Account) {
+        if account.id == store.currentID, webView.url != nil {
+            snapshotCurrent {}
+            status = "已是当前账号 \(account.emoji) \(account.name)"
+            return
+        }
+        guard !switching else { return }
+        switching = true
         snapshotCurrent { [weak self] in
             guard let self = self else { return }
-            self.applyCookies(account.cookies) { [weak self] in
+            self.webView.stopLoading()
+            let swap: () -> Void = { [weak self] in
                 guard let self = self else { return }
-                self.store.select(account.id)
-                self.webView.evaluateJavaScript("try{localStorage.clear();sessionStorage.clear();}catch(e){}") { _, _ in
-                    if self.webView.url == nil {
-                        self.loadHome()
-                    } else {
-                        self.webView.reload()
-                    }
+                self.applyCookies(account.cookies, wipeStorage: true) { [weak self] in
+                    guard let self = self else { return }
+                    self.store.select(account.id)
+                    self.status = "已切换到 \(account.emoji) \(account.name)"
+                    self.loadHome(reloadCache: true)
+                    self.switching = false
                 }
-                self.status = "已切换到 \(account.emoji) \(account.name)"
             }
+            if self.webView.url != nil {
+                self.webView.evaluateJavaScript("try{localStorage.clear();sessionStorage.clear();}catch(e){}") { _, _ in swap() }
+            } else {
+                swap()
+            }
+        }
+    }
+
+    /// 删除当前账号后调用：清掉旧会话并按新的当前账号重新加载
+    func reloadForCurrentAccount() {
+        guard !switching else { return }
+        switching = true
+        webView.stopLoading()
+        applyCookies(store.currentAccount?.cookies ?? [], wipeStorage: true) { [weak self] in
+            self?.loadHome(reloadCache: true)
+            self?.switching = false
         }
     }
 
@@ -129,10 +172,15 @@ final class BrowserController: NSObject, ObservableObject {
         }
     }
 
-    private func applyCookies(_ records: [CookieRecord], completion: @escaping () -> Void) {
+    private func applyCookies(_ records: [CookieRecord], wipeStorage: Bool = false, completion: @escaping () -> Void) {
         let dataStore = webView.configuration.websiteDataStore
         let cookieStore = dataStore.httpCookieStore
-        dataStore.removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast) {
+        var types: Set<String> = [WKWebsiteDataTypeCookies]
+        if wipeStorage {
+            types.insert(WKWebsiteDataTypeLocalStorage)
+            types.insert(WKWebsiteDataTypeIndexedDBDatabases)
+        }
+        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
             let group = DispatchGroup()
             for record in records {
                 guard let cookie = record.httpCookie else { continue }
@@ -167,14 +215,17 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func replayUsage() {
-        webView.evaluateJavaScript("window.__museReplayUsage ? window.__museReplayUsage() : false") { [weak self] result, error in
+        webView.evaluateJavaScript("window.__museScanNow && window.__museScanNow()") { [weak self] _, _ in
             guard let self = self else { return }
-            if error != nil {
-                self.status = "页面还没准备好"
-                return
-            }
-            if let ok = result as? Bool, !ok {
-                self.status = "没有可重放的数据：先在页面里触发一次用量请求"
+            self.webView.evaluateJavaScript("window.__museReplayUsage ? window.__museReplayUsage() : false") { [weak self] result, error in
+                guard let self = self else { return }
+                if error != nil {
+                    self.status = "页面还没准备好"
+                    return
+                }
+                if let ok = result as? Bool, !ok {
+                    self.status = "没读到用量：可在网页里打开 设置 → General → Usage 后再点这里"
+                }
             }
         }
     }
@@ -277,6 +328,8 @@ extension BrowserController: WKScriptMessageHandler {
                 self.record(usage: v, source: source)
             } else if type == "log" {
                 self.status = text
+            } else if type == "probe" {
+                self.probeText = text
             }
         }
     }
@@ -300,6 +353,7 @@ extension BrowserController: WKNavigationDelegate {
             ? "window.__museEnableTextSelect && window.__museEnableTextSelect()"
             : "(function(){var s=document.getElementById('__musebox_sel_style');if(s)s.remove();})()"
         webView.evaluateJavaScript(selectJS, completionHandler: nil)
+        snapshotCurrent {}
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

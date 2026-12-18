@@ -277,7 +277,11 @@ struct AccountsTab: View {
                     .onTapGesture { browser.switchTo(account) }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
+                            let wasCurrent = (store.currentID == account.id)
                             store.remove(account)
+                            if wasCurrent {
+                                browser.reloadForCurrentAccount()
+                            }
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -449,6 +453,14 @@ struct SettingsTab: View {
                         UsageBars(points: browser.history).frame(height: 70)
                         Button("清空历史") { browser.clearHistory() }
                     }
+                }
+
+                Section("诊断") {
+                    Text(browser.probeText.isEmpty ? "暂无诊断数据" : browser.probeText)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(8)
+                        .textSelection(.enabled)
                 }
 
                 Section("数据") {
