@@ -9,16 +9,24 @@ enum InjectJS {
     (function () {
       if (window.__museTextSelect) return;
       window.__museTextSelect = true;
+      window.__museTextSelectOn = true;
 
       function apply() {
+        if (window.__museTextSelectOn === false) return;
         try {
-          if (document.getElementById('__musebox_sel_style')) return;
-          var style = document.createElement('style');
-          style.id = '__musebox_sel_style';
-          style.textContent = '*{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}' +
-            '::selection{background:rgba(56,132,255,.35)!important}';
-          var host = document.documentElement || document.head || document.body;
-          if (host) host.appendChild(style);
+          if (!document.getElementById('__musebox_sel_style')) {
+            var style = document.createElement('style');
+            style.id = '__musebox_sel_style';
+            style.textContent = '*{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}' +
+              '::selection{background:rgba(56,132,255,.35)!important}';
+            var host = document.documentElement || document.head || document.body;
+            if (host) host.appendChild(style);
+          }
+          var blocked = document.querySelectorAll('[oncontextmenu],[onselectstart]');
+          for (var i = 0; i < blocked.length; i++) {
+            blocked[i].removeAttribute('oncontextmenu');
+            blocked[i].removeAttribute('onselectstart');
+          }
         } catch (e) {}
       }
 
@@ -27,8 +35,80 @@ enum InjectJS {
         document.addEventListener(type, function (e) { e.stopPropagation(); }, true);
       });
 
+      window.__museEnableTextSelect = function () {
+        window.__museTextSelectOn = true;
+        apply();
+      };
+      window.__museDisableTextSelect = function () {
+        window.__museTextSelectOn = false;
+        try {
+          var s = document.getElementById('__musebox_sel_style');
+          if (s) s.remove();
+        } catch (e) {}
+      };
+
       apply();
-      window.__museEnableTextSelect = apply;
+      setInterval(function () { if (!document.hidden) apply(); }, 8000);
+    })();
+    """#
+
+    /// documentStart 注入：网页外观（跟随系统 / 浅色 / 深色）
+    static let appearance = #"""
+    (function () {
+      if (window.__museAppearance) return;
+      window.__museAppearance = true;
+      var mode = 'system';
+      try {
+        var saved = localStorage.getItem('__museAppearanceMode');
+        if (saved) mode = saved;
+      } catch (e) {}
+      window.__museAppearanceMode = mode;
+      var origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
+      function isDark() {
+        if (window.__museAppearanceMode === 'dark') return true;
+        if (window.__museAppearanceMode === 'light') return false;
+        return origMatchMedia ? origMatchMedia('(prefers-color-scheme: dark)').matches : false;
+      }
+      if (origMatchMedia) {
+        window.matchMedia = function (query) {
+          var q = String(query);
+          if (/prefers-color-scheme/.test(q)) {
+            var wantDark = /dark/.test(q);
+            var matches = wantDark ? isDark() : !isDark();
+            return {
+              matches: matches, media: q, onchange: null,
+              addListener: function () {}, removeListener: function () {},
+              addEventListener: function () {}, removeEventListener: function () {},
+              dispatchEvent: function () { return false; }
+            };
+          }
+          return origMatchMedia(query);
+        };
+      }
+      function apply() {
+        try {
+          var dark = isDark();
+          var root = document.documentElement;
+          if (root) {
+            root.style.colorScheme = dark ? 'dark' : 'light';
+            root.setAttribute('data-muse-appearance', dark ? 'dark' : 'light');
+          }
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (!meta && document.head) {
+            meta = document.createElement('meta');
+            meta.setAttribute('name', 'color-scheme');
+            document.head.appendChild(meta);
+          }
+          if (meta) meta.setAttribute('content', dark ? 'dark' : 'light');
+        } catch (e) {}
+      }
+      window.__museSetAppearance = function (m) {
+        window.__museAppearanceMode = (m === 'dark' || m === 'light') ? m : 'system';
+        try { localStorage.setItem('__museAppearanceMode', window.__museAppearanceMode); } catch (e) {}
+        apply();
+      };
+      apply();
+      document.addEventListener('DOMContentLoaded', apply);
     })();
     """#
 
@@ -63,9 +143,9 @@ enum InjectJS {
       }
 
       function scanText(text) {
-        if (!text) return;
+        if (!text) return false;
         var v = parsePercent(text);
-        if (v !== null) { send(v, 'dom'); return; }
+        if (v !== null) { send(v, 'dom'); return true; }
         var pats = [
           /(?:已用|已使用|用量|利用|额度|本[周週]|used|usage|limit)\D{0,16}?(\d{1,3}(?:\.\d+)?)\s*%/i,
           /(\d{1,3}(?:\.\d+)?)\s*%\D{0,16}?(?:used|已用|已使用|of (?:your )?(?:free )?weekly|of free|剩余)/i
@@ -74,9 +154,10 @@ enum InjectJS {
           var m = text.match(pats[i]);
           if (m) {
             var x = parseFloat(m[1]);
-            if (x >= 0 && x <= 100) { send(x, 'dom'); return; }
+            if (x >= 0 && x <= 100) { send(x, 'dom'); return true; }
           }
         }
+        return false;
       }
 
       var lastProbeAt = 0;
@@ -112,9 +193,10 @@ enum InjectJS {
             var v = localStorage.getItem(k);
             if (!v || v.length > 200000 || v.indexOf('percent') < 0) continue;
             var pv = parsePercent(v);
-            if (pv !== null) { send(pv, 'storage'); return; }
+            if (pv !== null) { send(pv, 'storage'); return true; }
           }
         } catch (e) {}
+        return false;
       }
 
       function scanBars() {
@@ -126,21 +208,24 @@ enum InjectJS {
             if (now == null && el.tagName === 'PROGRESS') now = el.value;
             if (now == null) continue;
             var n = parseFloat(now);
-            if (n >= 0 && n <= 100) { send(n, 'bar'); return; }
+            if (n >= 0 && n <= 100) { send(n, 'bar'); return true; }
           }
         } catch (e) {}
+        return false;
       }
 
       function scanAll(force) {
-        if (window.__musePaused || document.hidden) return;
-        if (!force && isTyping()) return;
+        if (window.__musePaused || document.hidden) return false;
+        if (!force && isTyping()) return false;
+        var found = false;
         try {
           var body = document.body ? (document.body.textContent || '') : '';
           if (body.length > 60000) body = body.slice(-60000);
-          scanText(body);
+          if (scanText(body)) found = true;
         } catch (e) {}
-        scanBars();
-        scanStorage();
+        if (scanBars()) found = true;
+        if (scanStorage()) found = true;
+        return found;
       }
 
       function peekText(resp, cb) {
@@ -236,7 +321,7 @@ enum InjectJS {
                 if (ctype.indexOf('image/') === 0 || ctype.indexOf('video/') === 0 || ctype.indexOf('audio/') === 0 || ctype.indexOf('font/') === 0) return;
                 // 只读响应流前 256KB 就取消，避免把长聊天流整段缓存导致页面卡顿
                 peekText(resp, function (t) {
-                  if (!t) return;
+                  if (!t || window.__musePaused) return;
                   var pv = parsePercent(t);
                   if (pv !== null) send(pv, 'fetch'); else { scanText(t); probe(t, path); }
                   if (method === 'POST' && action && /percentUsed|percent_used|usagePercent|usage_percent/i.test(t)) {
@@ -280,6 +365,7 @@ enum InjectJS {
           try {
             this.addEventListener('load', function () {
               try {
+                if (window.__musePaused) return;
                 if (this.__museUrl) {
                   var xu = new URL(this.__museUrl, location.href);
                   if (xu.origin !== location.origin) return;
@@ -303,8 +389,7 @@ enum InjectJS {
       } catch (e) {}
 
       window.__museScanNow = function () {
-        scanAll(true);
-        return true;
+        return scanAll(true);
       };
 
       window.__museReplayUsage = function () {
@@ -341,8 +426,19 @@ enum InjectJS {
       window.__museSetPaused = function (on) {
         window.__musePaused = !!on;
         try {
-          var media = document.querySelectorAll('video,audio');
-          for (var i = 0; i < media.length; i++) { if (on) media[i].pause(); }
+          if (on) {
+            if (!document.getElementById('__muse_pause_style')) {
+              var ps = document.createElement('style');
+              ps.id = '__muse_pause_style';
+              ps.textContent = '*{animation-play-state:paused!important;transition:none!important}';
+              (document.head || document.documentElement).appendChild(ps);
+            }
+            var media = document.querySelectorAll('video,audio');
+            for (var i = 0; i < media.length; i++) { try { media[i].pause(); } catch (e) {} }
+          } else {
+            var el = document.getElementById('__muse_pause_style');
+            if (el) el.remove();
+          }
         } catch (e) {}
       };
 
@@ -361,7 +457,12 @@ enum InjectJS {
                 var joined = texts.map(function (i) { return i.text; }).join('\n');
                 ta.focus();
                 if (ta.tagName === 'TEXTAREA' || ta.tagName === 'INPUT') {
-                  ta.value = joined;
+                  try {
+                    var proto = ta.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                    if (desc && desc.set) desc.set.call(ta, joined);
+                    else ta.value = joined;
+                  } catch (e) { try { ta.value = joined; } catch (e2) {} }
                   ta.dispatchEvent(new Event('input', { bubbles: true }));
                 } else {
                   document.execCommand('insertText', false, joined);

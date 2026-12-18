@@ -15,9 +15,10 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var isLoading = false
     @Published var currentHost = ""
     @Published var paused = false
-    @Published var textSelectEnabled = true
+    @Published var textSelectEnabled: Bool = (UserDefaults.standard.object(forKey: "museTextSelect") as? Bool) ?? true
     @Published var replayEnabled = false
     @Published var probeText = ""
+    @Published var appearanceMode: String = UserDefaults.standard.string(forKey: "museAppearanceMode") ?? "system"
 
     private var usageFile: URL
     private var replayTimer: Timer?
@@ -42,6 +43,9 @@ final class BrowserController: NSObject, ObservableObject {
         scriptController.addUserScript(WKUserScript(source: InjectJS.textSelect,
                                                     injectionTime: .atDocumentStart,
                                                     forMainFrameOnly: true))
+        scriptController.addUserScript(WKUserScript(source: InjectJS.appearance,
+                                                    injectionTime: .atDocumentStart,
+                                                    forMainFrameOnly: true))
         scriptController.addUserScript(WKUserScript(source: InjectJS.pageBridge,
                                                     injectionTime: .atDocumentEnd,
                                                     forMainFrameOnly: true))
@@ -64,6 +68,10 @@ final class BrowserController: NSObject, ObservableObject {
                                                selector: #selector(saveCurrentCookies),
                                                name: UIApplication.willTerminateNotification,
                                                object: nil)
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(checkPageAlive),
+                                               name: UIApplication.didBecomeActiveNotification,
+                                               object: nil)
 
         loadUsageHistory()
         startReplayTimer()
@@ -79,6 +87,19 @@ final class BrowserController: NSObject, ObservableObject {
 
     @objc private func saveCurrentCookies() {
         snapshotCurrent {}
+    }
+
+    /// 从后台回来时检查页面是否变成空白/进程挂了，必要时自动重载
+    @objc private func checkPageAlive() {
+        guard webView.url != nil, !switching, !isLoading else { return }
+        webView.evaluateJavaScript("(function(){try{var b=document.body;return b?((b.innerText||'').trim().length)+':'+b.childElementCount):'-1'}catch(e){return '-1'}})()") { [weak self] result, error in
+            guard let self = self else { return }
+            if error != nil { return }
+            if let s = result as? String, s == "0:0" {
+                self.status = "页面空白，正在重新加载"
+                self.webView.reload()
+            }
+        }
     }
 
     // MARK: - 导航
@@ -121,9 +142,9 @@ final class BrowserController: NSObject, ObservableObject {
         }
         guard !switching else { return }
         switching = true
+        webView.stopLoading()
         snapshotCurrent { [weak self] in
             guard let self = self else { return }
-            self.webView.stopLoading()
             let swap: () -> Void = { [weak self] in
                 guard let self = self else { return }
                 self.applyCookies(account.cookies, wipeStorage: true) { [weak self] in
@@ -195,10 +216,28 @@ final class BrowserController: NSObject, ObservableObject {
 
     func setTextSelect(_ on: Bool) {
         textSelectEnabled = on
+        UserDefaults.standard.set(on, forKey: "museTextSelect")
         let js = on
             ? "window.__museEnableTextSelect && window.__museEnableTextSelect()"
-            : "(function(){var s=document.getElementById('__musebox_sel_style');if(s)s.remove();})()"
+            : "window.__museDisableTextSelect && window.__museDisableTextSelect()"
         webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func setAppearance(_ mode: String) {
+        let value = (mode == "dark" || mode == "light") ? mode : "system"
+        appearanceMode = value
+        UserDefaults.standard.set(value, forKey: "museAppearanceMode")
+        webView.evaluateJavaScript("window.__museSetAppearance && window.__museSetAppearance('\(value)')", completionHandler: nil)
+    }
+
+    func clearWebCache() {
+        let dataStore = webView.configuration.websiteDataStore
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache]
+        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
+            DispatchQueue.main.async { [weak self] in
+                self?.status = "已清理网页缓存（登录态保留）"
+            }
+        }
     }
 
     func setReplay(_ on: Bool) {
@@ -215,8 +254,12 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func replayUsage() {
-        webView.evaluateJavaScript("window.__museScanNow && window.__museScanNow()") { [weak self] _, _ in
+        webView.evaluateJavaScript("window.__museScanNow ? window.__museScanNow() : false") { [weak self] result, _ in
             guard let self = self else { return }
+            if let found = result as? Bool, found {
+                self.status = "已从当前页面读取用量"
+                return
+            }
             self.webView.evaluateJavaScript("window.__museReplayUsage ? window.__museReplayUsage() : false") { [weak self] result, error in
                 guard let self = self else { return }
                 if error != nil {
@@ -299,11 +342,15 @@ final class BrowserController: NSObject, ObservableObject {
 
     private func record(usage value: Double, source: String) {
         usage = value
-        history.append(UsagePoint(date: Date(), percent: value))
-        if history.count > 2000 {
-            history.removeFirst(history.count - 2000)
+        if let last = history.last, Int(last.percent) == Int(value) {
+            // 同一整数百分比不重复记历史
+        } else {
+            history.append(UsagePoint(date: Date(), percent: value))
+            if history.count > 2000 {
+                history.removeFirst(history.count - 2000)
+            }
+            saveUsageHistory()
         }
-        saveUsageHistory()
         status = "用量 \(Int(value))% · 来自 \(source)"
     }
 
@@ -349,9 +396,10 @@ extension BrowserController: WKNavigationDelegate {
         let replayLit = replayEnabled ? "true" : "false"
         webView.evaluateJavaScript("window.__museSetPaused && window.__museSetPaused(\(pausedLit))", completionHandler: nil)
         webView.evaluateJavaScript("window.__museSetReplay && window.__museSetReplay(\(replayLit))", completionHandler: nil)
+        webView.evaluateJavaScript("window.__museSetAppearance && window.__museSetAppearance('\(appearanceMode)')", completionHandler: nil)
         let selectJS = textSelectEnabled
             ? "window.__museEnableTextSelect && window.__museEnableTextSelect()"
-            : "(function(){var s=document.getElementById('__musebox_sel_style');if(s)s.remove();})()"
+            : "window.__museDisableTextSelect && window.__museDisableTextSelect()"
         webView.evaluateJavaScript(selectJS, completionHandler: nil)
         snapshotCurrent {}
     }
@@ -364,6 +412,16 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
         handle(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !switching else { return }
+        status = "页面进程已退出，正在重新加载"
+        if webView.url != nil {
+            webView.reload()
+        } else {
+            loadHome()
+        }
     }
 
     private func handle(_ error: Error) {

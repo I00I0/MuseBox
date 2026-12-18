@@ -29,12 +29,22 @@ struct WebViewContainer: UIViewRepresentable {
 // MARK: - 浏览
 
 struct BrowserTab: View {
+    private enum ActiveSheet: Identifiable {
+        case text
+        case switcher
+        var id: Int {
+            switch self {
+            case .text: return 0
+            case .switcher: return 1
+            }
+        }
+    }
+
     @ObservedObject var browser = BrowserController.shared
     @ObservedObject var store = AccountStore.shared
 
     @State private var showFilePicker = false
-    @State private var showTextSheet = false
-    @State private var showSwitcher = false
+    @State private var activeSheet: ActiveSheet?
     @State private var textDraft = ""
 
     var body: some View {
@@ -68,13 +78,19 @@ struct BrowserTab: View {
                 browser.status = "选择失败：\(error.localizedDescription)"
             }
         }
-        .sheet(isPresented: $showTextSheet) { textSheet }
-        .sheet(isPresented: $showSwitcher) { AccountSwitcher() }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .text:
+                textSheet
+            case .switcher:
+                AccountSwitcher()
+            }
+        }
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            Button { showSwitcher = true } label: {
+            Button { activeSheet = .switcher } label: {
                 HStack(spacing: 6) {
                     Text(store.currentAccount?.emoji ?? "👤").font(.title3)
                     VStack(alignment: .leading, spacing: 1) {
@@ -115,7 +131,7 @@ struct BrowserTab: View {
     private var bottomBar: some View {
         HStack(spacing: 0) {
             toolButton("文件", "folder") { showFilePicker = true }
-            toolButton("文本", "text.cursor") { showTextSheet = true }
+            toolButton("文本", "text.cursor") { activeSheet = .text }
             toolButton(browser.paused ? "继续" : "暂停", browser.paused ? "play.fill" : "pause.fill") {
                 browser.setPaused(!browser.paused)
             }
@@ -152,7 +168,7 @@ struct BrowserTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("取消") { showTextSheet = false }
+                    Button("取消") { activeSheet = nil }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("填入") {
@@ -160,7 +176,7 @@ struct BrowserTab: View {
                         if !text.isEmpty {
                             browser.inject(files: [.plainText(text)])
                         }
-                        showTextSheet = false
+                        activeSheet = nil
                     }
                 }
             }
@@ -238,10 +254,20 @@ struct AccountsTab: View {
     @ObservedObject var store = AccountStore.shared
     @ObservedObject var browser = BrowserController.shared
 
-    @State private var showAdd = false
+    private enum ActiveSheet: Identifiable {
+        case add
+        case edit(Account)
+        var id: String {
+            switch self {
+            case .add: return "add"
+            case .edit(let account): return account.id.uuidString
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
     @State private var newName = ""
     @State private var newEmoji = "🙂"
-    @State private var editing: Account?
 
     private let emojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀", "🍀", "⭐️"]
 
@@ -286,7 +312,7 @@ struct AccountsTab: View {
                             Label("删除", systemImage: "trash")
                         }
                         Button {
-                            editing = account
+                            activeSheet = .edit(account)
                         } label: {
                             Label("编辑", systemImage: "pencil")
                         }
@@ -300,15 +326,19 @@ struct AccountsTab: View {
                     Button {
                         newName = ""
                         newEmoji = "🙂"
-                        showAdd = true
+                        activeSheet = .add
                     } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
-            .sheet(isPresented: $showAdd) { addSheet }
-            .sheet(item: $editing) { account in
-                EditAccountSheet(account: account)
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .add:
+                    addSheet
+                case .edit(let account):
+                    EditAccountSheet(account: account)
+                }
             }
         }
         .navigationViewStyle(.stack)
@@ -333,12 +363,12 @@ struct AccountsTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("取消") { showAdd = false }
+                    Button("取消") { activeSheet = nil }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("添加") {
                         let account = store.add(name: newName, emoji: newEmoji)
-                        showAdd = false
+                        activeSheet = nil
                         browser.switchTo(account)
                     }
                 }
@@ -443,11 +473,23 @@ struct SettingsTab: View {
                 } header: {
                     Text("注入脚本")
                 } footer: {
-                    Text("两个开关都保持关闭即可：不会向站点发任何额外请求，用量只在页面自己请求时被动读取，最安全。打开「自动重放」才会每 10 分钟复用一次站点自己的 next-action 请求，可能增加风控风险。")
+                    Text("「自动重放」与「暂停」保持关闭即可：App 不会向站点发任何额外请求，用量只在页面自己请求时被动读取，最安全。打开「自动重放」才会每 10 分钟复用一次站点自己的 next-action 请求，可能增加风控风险。")
                 }
 
                 Section("用量") {
                     UsageBar(percent: browser.usage)
+                }
+
+                Section("网页外观") {
+                    Picker("外观", selection: Binding(
+                        get: { browser.appearanceMode },
+                        set: { browser.setAppearance($0) }
+                    )) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 Section("诊断") {
@@ -463,10 +505,13 @@ struct SettingsTab: View {
                     Text("全部数据只存在本机 Application Support（musebox.json / usage.json），没有联网上报代码。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                    Button("清理网页缓存（保留登录态）") { browser.clearWebCache() }
                 }
 
                 Section("关于") {
-                    Text("MuseBox 0.1.0 · 站点无关的 WebView 增强容器（默认只读，不主动发送请求）")
+                    Text("MuseBox v\(appVersion)")
+                        .font(.subheadline)
+                    Text("站点无关的 WebView 增强容器（默认只读，不主动发送请求）")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -474,6 +519,12 @@ struct SettingsTab: View {
             .navigationTitle("设置")
         }
         .navigationViewStyle(.stack)
+    }
+
+    private var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "2"
+        return "\(short) (\(build))"
     }
 }
 
@@ -509,6 +560,7 @@ struct UsageBar: View {
 
     var body: some View {
         let value = min(max(percent ?? 0, 0), 100)
+        let tint = percent == nil ? Color.secondary : barColor(value)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("本周已用")
@@ -516,13 +568,13 @@ struct UsageBar: View {
                 Spacer()
                 Text(percent.map { "\(Int($0))%" } ?? "--")
                     .font(.subheadline.monospacedDigit())
-                    .foregroundColor(barColor(value))
+                    .foregroundColor(tint)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.secondary.opacity(0.18))
                     Capsule()
-                        .fill(barColor(value))
+                        .fill(tint)
                         .frame(width: max(6, geo.size.width * CGFloat(value) / 100))
                 }
             }
