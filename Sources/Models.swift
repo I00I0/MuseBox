@@ -1,6 +1,6 @@
 import Foundation
 
-struct CookieRecord: Codable {
+struct CookieRecord: Codable, Equatable {
     var name: String
     var value: String
     var domain: String
