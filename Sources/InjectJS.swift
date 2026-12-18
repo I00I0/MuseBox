@@ -52,65 +52,6 @@ enum InjectJS {
     })();
     """#
 
-    /// documentStart 注入：网页外观（跟随系统 / 浅色 / 深色）
-    static let appearance = #"""
-    (function () {
-      if (window.__museAppearance) return;
-      window.__museAppearance = true;
-      var mode = 'system';
-      try {
-        var saved = localStorage.getItem('__museAppearanceMode');
-        if (saved) mode = saved;
-      } catch (e) {}
-      window.__museAppearanceMode = mode;
-      var origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
-      function isDark() {
-        if (window.__museAppearanceMode === 'dark') return true;
-        if (window.__museAppearanceMode === 'light') return false;
-        return origMatchMedia ? origMatchMedia('(prefers-color-scheme: dark)').matches : false;
-      }
-      if (origMatchMedia) {
-        window.matchMedia = function (query) {
-          var q = String(query);
-          if (/prefers-color-scheme/.test(q)) {
-            var wantDark = /dark/.test(q);
-            var matches = wantDark ? isDark() : !isDark();
-            return {
-              matches: matches, media: q, onchange: null,
-              addListener: function () {}, removeListener: function () {},
-              addEventListener: function () {}, removeEventListener: function () {},
-              dispatchEvent: function () { return false; }
-            };
-          }
-          return origMatchMedia(query);
-        };
-      }
-      function apply() {
-        try {
-          var dark = isDark();
-          var root = document.documentElement;
-          if (root) {
-            root.style.colorScheme = dark ? 'dark' : 'light';
-            root.setAttribute('data-muse-appearance', dark ? 'dark' : 'light');
-          }
-          var meta = document.querySelector('meta[name="color-scheme"]');
-          if (!meta && document.head) {
-            meta = document.createElement('meta');
-            meta.setAttribute('name', 'color-scheme');
-            document.head.appendChild(meta);
-          }
-          if (meta) meta.setAttribute('content', dark ? 'dark' : 'light');
-        } catch (e) {}
-      }
-      window.__museSetAppearance = function (m) {
-        window.__museAppearanceMode = (m === 'dark' || m === 'light') ? m : 'system';
-        try { localStorage.setItem('__museAppearanceMode', window.__museAppearanceMode); } catch (e) {}
-        apply();
-      };
-      apply();
-      document.addEventListener('DOMContentLoaded', apply);
-    })();
-    """#
 
     /// documentEnd 注入：用量读取 + 文本注入 + 文件注入 + 暂停
     static let pageBridge = #"""
@@ -158,19 +99,6 @@ enum InjectJS {
           }
         }
         return false;
-      }
-
-      var lastProbeAt = 0;
-      function probe(text, where) {
-        try {
-          var m = /percent|usage|quota|remaining|credit|额度|用量/i.exec(text);
-          if (!m) return;
-          var now = Date.now();
-          if (now - lastProbeAt < 1500) return;
-          lastProbeAt = now;
-          var start = Math.max(0, m.index - 90);
-          post({ type: 'probe', text: where + ' :: ' + text.slice(start, start + 260) });
-        } catch (e) {}
       }
 
       function isEditable(el) {
@@ -323,7 +251,7 @@ enum InjectJS {
                 peekText(resp, function (t) {
                   if (!t || window.__musePaused) return;
                   var pv = parsePercent(t);
-                  if (pv !== null) send(pv, 'fetch'); else { scanText(t); probe(t, path); }
+                  if (pv !== null) send(pv, 'fetch'); else scanText(t);
                   if (method === 'POST' && action && /percentUsed|percent_used|usagePercent|usage_percent/i.test(t)) {
                     try {
                       var bp;
@@ -378,9 +306,6 @@ enum InjectJS {
                 var xv = parsePercent(t);
                 if (xv !== null) send(xv, 'xhr');
                 else scanText(t);
-                if (this.__museUrl && /usage|percent|quota|limit|credit|settings|subscription/i.test(this.__museUrl)) {
-                  probe(t, 'xhr ' + this.__museUrl);
-                }
               } catch (e) {}
             });
           } catch (e) {}

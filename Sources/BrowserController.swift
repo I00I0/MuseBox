@@ -17,8 +17,6 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var paused = false
     @Published var textSelectEnabled: Bool = (UserDefaults.standard.object(forKey: "museTextSelect") as? Bool) ?? true
     @Published var replayEnabled = false
-    @Published var probeText = ""
-    @Published var appearanceMode: String = UserDefaults.standard.string(forKey: "museAppearanceMode") ?? "system"
 
     private var usageFile: URL
     private var replayTimer: Timer?
@@ -41,9 +39,6 @@ final class BrowserController: NSObject, ObservableObject {
 
         scriptController.add(self, name: "muse")
         scriptController.addUserScript(WKUserScript(source: InjectJS.textSelect,
-                                                    injectionTime: .atDocumentStart,
-                                                    forMainFrameOnly: true))
-        scriptController.addUserScript(WKUserScript(source: InjectJS.appearance,
                                                     injectionTime: .atDocumentStart,
                                                     forMainFrameOnly: true))
         scriptController.addUserScript(WKUserScript(source: InjectJS.pageBridge,
@@ -223,13 +218,6 @@ final class BrowserController: NSObject, ObservableObject {
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
-    func setAppearance(_ mode: String) {
-        let value = (mode == "dark" || mode == "light") ? mode : "system"
-        appearanceMode = value
-        UserDefaults.standard.set(value, forKey: "museAppearanceMode")
-        webView.evaluateJavaScript("window.__museSetAppearance && window.__museSetAppearance('\(value)')", completionHandler: nil)
-    }
-
     func clearWebCache() {
         let dataStore = webView.configuration.websiteDataStore
         let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache]
@@ -375,8 +363,6 @@ extension BrowserController: WKScriptMessageHandler {
                 self.record(usage: v, source: source)
             } else if type == "log" {
                 self.status = text
-            } else if type == "probe" {
-                self.probeText = text
             }
         }
     }
@@ -392,11 +378,11 @@ extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isLoading = false
         currentHost = webView.url?.host ?? ""
+        if status.hasPrefix("加载 ") { status = "" }
         let pausedLit = paused ? "true" : "false"
         let replayLit = replayEnabled ? "true" : "false"
         webView.evaluateJavaScript("window.__museSetPaused && window.__museSetPaused(\(pausedLit))", completionHandler: nil)
         webView.evaluateJavaScript("window.__museSetReplay && window.__museSetReplay(\(replayLit))", completionHandler: nil)
-        webView.evaluateJavaScript("window.__museSetAppearance && window.__museSetAppearance('\(appearanceMode)')", completionHandler: nil)
         let selectJS = textSelectEnabled
             ? "window.__museEnableTextSelect && window.__museEnableTextSelect()"
             : "window.__museDisableTextSelect && window.__museDisableTextSelect()"

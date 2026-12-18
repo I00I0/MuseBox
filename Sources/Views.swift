@@ -480,26 +480,6 @@ struct SettingsTab: View {
                     UsageBar(percent: browser.usage)
                 }
 
-                Section("网页外观") {
-                    Picker("外观", selection: Binding(
-                        get: { browser.appearanceMode },
-                        set: { browser.setAppearance($0) }
-                    )) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section("诊断") {
-                    Text(browser.probeText.isEmpty ? "暂无诊断数据" : browser.probeText)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(8)
-                        .textSelection(.enabled)
-                }
-
                 Section("数据") {
                     Text("账号 \(store.accounts.count) 个 · 当前 \(store.currentAccount?.name ?? "未选择")")
                     Text("全部数据只存在本机 Application Support（musebox.json / usage.json），没有联网上报代码。")
@@ -522,8 +502,8 @@ struct SettingsTab: View {
     }
 
     private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "2"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.1"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "3"
         return "\(short) (\(build))"
     }
 }
