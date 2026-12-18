@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 本 App 不需要任何私有权限：只用公开的 WKWebView + SwiftUI。
+	     保留空字典是为了让打包脚本里的 ldid -S 步骤统一。 -->
+</dict>
+</plist>
