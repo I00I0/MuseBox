@@ -118,8 +118,9 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     private func applyCookies(_ records: [CookieRecord], completion: @escaping () -> Void) {
-        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
-        cookieStore.deleteAllCookies {
+        let dataStore = webView.configuration.websiteDataStore
+        let cookieStore = dataStore.httpCookieStore
+        dataStore.removeData(ofTypes: [WKWebsiteDataTypeCookies], modifiedSince: .distantPast) {
             let group = DispatchGroup()
             for record in records {
                 guard let cookie = record.httpCookie else { continue }
