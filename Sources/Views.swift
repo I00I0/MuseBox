@@ -372,8 +372,8 @@ struct AccountsTab: View {
 
     private var addSheet: some View {
         NavigationView {
-            // 不用 Form/List：List 同一行里的多个 Button 会同时触发（点哪个都是最后一个），
-            // emoji 网格整行放在 ScrollView + VStack 里，每项才是独立可点的
+            // 一行一个 emoji、每项整行独立：不用 Form/List 的多按钮行，也不用 LazyVGrid，
+            // 整行即单个 Button，点哪行就是哪行（不依赖网格布局与点击合并行为）
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -381,12 +381,12 @@ struct AccountsTab: View {
                         TextField("账号名", text: $newName)
                             .textFieldStyle(.roundedBorder)
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("头像 emoji（可直接输入或点下面选择）")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("头像 emoji（可直接输入，或点下面任一行选择）")
                             .font(.footnote).foregroundColor(.secondary)
                         TextField("emoji", text: $newEmoji)
                             .textFieldStyle(.roundedBorder)
-                        EmojiPicker(selection: $newEmoji, choices: emojiChoices)
+                        EmojiChoiceList(selection: $newEmoji, choices: emojiChoices)
                     }
                 }
                 .padding(16)
@@ -450,7 +450,7 @@ struct EditAccountSheet: View {
                             .font(.footnote).foregroundColor(.secondary)
                         TextField("emoji", text: $emoji)
                             .textFieldStyle(.roundedBorder)
-                        EmojiPicker(selection: $emoji, choices: emojiChoices)
+                        EmojiChoiceList(selection: $emoji, choices: emojiChoices)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("备注（可选）").font(.footnote).foregroundColor(.secondary)
@@ -550,42 +550,45 @@ struct SettingsTab: View {
     }
 
     private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.3"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "7"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.4"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "8"
         return "\(short) (\(build))"
     }
 }
 
 // MARK: - 小组件
 
-/// 头像选择器：显式用普通按钮样式 + 每项独立 contentShape，避免 Form/List 行里多个默认按钮
-/// 被合并成一个整行点击区（表现就是点哪个都只选中那一项）
-struct EmojiPicker: View {
+/// 头像选择器：一行一个 emoji，每行是一个独立按钮（不用网格、不用 Form/List 行内多按钮）。
+/// 这样不存在「一行里多个按钮被合并成一个点击区」的问题，点哪行就是哪行。
+struct EmojiChoiceList: View {
     @Binding var selection: String
     let choices: [String]
 
-    private let columns = [GridItem(.adaptive(minimum: 40, maximum: 52), spacing: 8)]
-
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 8) {
+        VStack(spacing: 8) {
             ForEach(choices, id: \.self) { choice in
                 Button {
                     selection = choice
                 } label: {
-                    Text(choice)
-                        .font(.title3)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(selection == choice ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
-                        )
-                        .contentShape(Rectangle())
+                    HStack(spacing: 12) {
+                        Text(choice).font(.title2)
+                        Text(choice == selection ? "已选择" : "")
+                            .font(.footnote)
+                            .foregroundColor(.accentColor)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(choice == selection ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
+                    )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(choice)
             }
         }
-        .padding(.vertical, 2)
     }
 }
 
