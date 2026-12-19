@@ -291,10 +291,6 @@ struct AccountsTab: View {
     }
 
     @State private var activeSheet: ActiveSheet?
-    @State private var newName = ""
-    @State private var newEmoji = "🙂"
-
-    private let emojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀", "🍀", "⭐️", "🐶", "🐰", "🌙", "🎧"]
 
     var body: some View {
         NavigationView {
@@ -350,8 +346,6 @@ struct AccountsTab: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        newName = ""
-                        newEmoji = "🙂"
                         activeSheet = .add
                     } label: {
                         Image(systemName: "plus")
@@ -371,22 +365,46 @@ struct AccountsTab: View {
     }
 
     private var addSheet: some View {
+        AddAccountSheet { account in
+            activeSheet = nil
+            browser.switchTo(account)
+        }
+    }
+
+    private func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+/// 账号 emoji 选项：只留 6 个，点一行就选中（列表本身不自己持有 TextField 状态）
+private let accountEmojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀"]
+
+/// 添加账号弹窗：所有输入状态都挂在这个小结构里，TextField 绑定本地 @State。
+/// 之前把状态放在 AccountsTab 上，每次输入一个字符都会让整个 Tab body 重算，
+/// 弹窗里的 TextField / ScrollView 跟着重建，中文输入法拼音还没上屏就被打断成「断字符号」。
+struct AddAccountSheet: View {
+    var onAdd: (Account) -> Void
+    @ObservedObject private var store = AccountStore.shared
+    @State private var name = ""
+    @State private var emoji = "🙂"
+
+    var body: some View {
         NavigationView {
-            // 一行一个 emoji、每项整行独立：不用 Form/List 的多按钮行，也不用 LazyVGrid，
-            // 整行即单个 Button，点哪行就是哪行（不依赖网格布局与点击合并行为）
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("名称").font(.footnote).foregroundColor(.secondary)
-                        TextField("账号名", text: $newName)
+                        TextField("账号名", text: $name)
                             .textFieldStyle(.roundedBorder)
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("头像 emoji（可直接输入，或点下面任一行选择）")
+                        Text("头像 emoji（点一个选择）")
                             .font(.footnote).foregroundColor(.secondary)
-                        TextField("emoji", text: $newEmoji)
+                        TextField("emoji", text: $emoji)
                             .textFieldStyle(.roundedBorder)
-                        EmojiChoiceList(selection: $newEmoji, choices: emojiChoices)
+                        EmojiChoiceGrid(selection: $emoji, choices: accountEmojiChoices)
                     }
                 }
                 .padding(16)
@@ -395,14 +413,14 @@ struct AccountsTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("取消") { activeSheet = nil }
+                    Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("添加") {
-                        let trimmedEmoji = newEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let account = store.add(name: newName, emoji: trimmedEmoji.isEmpty ? "🙂" : trimmedEmoji)
-                        activeSheet = nil
-                        browser.switchTo(account)
+                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let account = store.add(name: trimmedName, emoji: trimmedEmoji.isEmpty ? "🙂" : trimmedEmoji)
+                        onAdd(account)
                     }
                 }
             }
@@ -410,11 +428,8 @@ struct AccountsTab: View {
         .navigationViewStyle(.stack)
     }
 
-    private func dateText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
-    }
+    @Environment(\.presentationMode) private var presentationMode
+    private func dismiss() { presentationMode.wrappedValue.dismiss() }
 }
 
 struct EditAccountSheet: View {
@@ -426,8 +441,6 @@ struct EditAccountSheet: View {
     @State private var emoji: String
     @State private var note: String
 
-    private let emojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀", "🍀", "⭐️", "🐶", "🐰", "🌙", "🎧"]
-
     init(account: Account) {
         self.account = account
         _name = State(initialValue: account.name)
@@ -437,7 +450,6 @@ struct EditAccountSheet: View {
 
     var body: some View {
         NavigationView {
-            // 和添加页一样走 ScrollView + VStack，避免 Form 行内多按钮互相抢点击
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -445,12 +457,12 @@ struct EditAccountSheet: View {
                         TextField("账号名", text: $name)
                             .textFieldStyle(.roundedBorder)
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("头像 emoji（可直接输入或点下面选择）")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("头像 emoji（点一个选择）")
                             .font(.footnote).foregroundColor(.secondary)
                         TextField("emoji", text: $emoji)
                             .textFieldStyle(.roundedBorder)
-                        EmojiChoiceList(selection: $emoji, choices: emojiChoices)
+                        EmojiChoiceGrid(selection: $emoji, choices: accountEmojiChoices)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("备注（可选）").font(.footnote).foregroundColor(.secondary)
@@ -550,40 +562,40 @@ struct SettingsTab: View {
     }
 
     private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.4"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "8"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.5"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "9"
         return "\(short) (\(build))"
     }
 }
 
 // MARK: - 小组件
 
-/// 头像选择器：一行一个 emoji，每行是一个独立按钮（不用网格、不用 Form/List 行内多按钮）。
-/// 这样不存在「一行里多个按钮被合并成一个点击区」的问题，点哪行就是哪行。
-struct EmojiChoiceList: View {
+/// 头像选择器：6 个 emoji 一排 3 个，每格是独立点击区（contentShape + .plain 按钮），
+/// 不再用 Form/List 行内多按钮（那种会被合并成整行、点哪个都命中最后一项）。
+struct EmojiChoiceGrid: View {
     @Binding var selection: String
     let choices: [String]
 
+    private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+
     var body: some View {
-        VStack(spacing: 8) {
+        LazyVGrid(columns: columns, spacing: 8) {
             ForEach(choices, id: \.self) { choice in
                 Button {
                     selection = choice
                 } label: {
-                    HStack(spacing: 12) {
-                        Text(choice).font(.title2)
-                        Text(choice == selection ? "已选择" : "")
-                            .font(.footnote)
-                            .foregroundColor(.accentColor)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(choice == selection ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
-                    )
-                    .contentShape(Rectangle())
+                    Text(choice)
+                        .font(.title2)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(choice == selection ? Color.accentColor.opacity(0.28) : Color.secondary.opacity(0.12))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(choice == selection ? Color.accentColor : Color.clear, lineWidth: 2)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(choice)
