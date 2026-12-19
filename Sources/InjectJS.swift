@@ -9,7 +9,13 @@ enum InjectJS {
     (function () {
       if (window.__museTextSelect) return;
       window.__museTextSelect = true;
-      window.__museTextSelectOn = true;
+      var boot = window.__museBoot || {};
+      // 只对目标站点（含子域）生效；登录跳转页/外链页面保持原样，不注入
+      if (boot.host) {
+        var h = location.hostname || '';
+        if (h !== boot.host && h.slice(-(boot.host.length + 1)) !== '.' + boot.host) return;
+      }
+      window.__museTextSelectOn = boot.textSelect !== false;
 
       function apply() {
         if (window.__museTextSelectOn === false) return;
@@ -31,8 +37,15 @@ enum InjectJS {
       }
 
       ['selectstart', 'contextmenu'].forEach(function (type) {
-        window.addEventListener(type, function (e) { e.stopPropagation(); }, true);
-        document.addEventListener(type, function (e) { e.stopPropagation(); }, true);
+        window.addEventListener(type, function (e) {
+          // 关闭文本选中时不要再拦页面自己的事件
+          if (window.__museTextSelectOn === false) return;
+          e.stopPropagation();
+        }, true);
+        document.addEventListener(type, function (e) {
+          if (window.__museTextSelectOn === false) return;
+          e.stopPropagation();
+        }, true);
       });
 
       window.__museEnableTextSelect = function () {
@@ -47,7 +60,7 @@ enum InjectJS {
         } catch (e) {}
       };
 
-      apply();
+      if (window.__museTextSelectOn) apply();
       setInterval(function () { if (!document.hidden) apply(); }, 8000);
     })();
     """#
@@ -58,11 +71,18 @@ enum InjectJS {
     (function () {
       if (window.__museBridge) return;
       window.__museBridge = true;
+      var boot = window.__museBoot || {};
+      // 只对目标站点（含子域）生效；登录跳转页/外链页面不做任何 hook
+      if (boot.host) {
+        var bh = location.hostname || '';
+        if (bh !== boot.host && bh.slice(-(boot.host.length + 1)) !== '.' + boot.host) return;
+      }
+      window.__musePaused = !!boot.paused;
+      window.__museReplayEnabled = !!boot.replay;
 
       var lastSent = -1;
       var lastRefresh = 0;
       var lastInputAt = 0;
-      var editableFocused = false;
 
       function post(obj) {
         try { window.webkit.messageHandlers.muse.postMessage(obj); } catch (e) {}
@@ -101,17 +121,12 @@ enum InjectJS {
         return false;
       }
 
-      function isEditable(el) {
-        return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable === true);
-      }
-
+      // 只按「最近几秒有输入」判断打字中；输入框获得焦点但没在打字不算（否则聊天页会永远跳过定时扫描）
       function isTyping() {
-        return editableFocused || (Date.now() - lastInputAt < 3000);
+        return Date.now() - lastInputAt < 2500;
       }
 
       document.addEventListener('input', function () { lastInputAt = Date.now(); }, true);
-      document.addEventListener('focusin', function (e) { editableFocused = isEditable(e.target); }, true);
-      document.addEventListener('focusout', function () { editableFocused = false; }, true);
 
       function scanStorage() {
         try {
@@ -129,7 +144,8 @@ enum InjectJS {
 
       function scanBars() {
         try {
-          var bars = document.querySelectorAll('[role="progressbar"], progress, [aria-valuenow]');
+          // 只认进度条语义，不认任意 aria-valuenow（滑块/音量条会被误判成用量）
+          var bars = document.querySelectorAll('[role="progressbar"], progress');
           for (var i = 0; i < bars.length; i++) {
             var el = bars[i];
             var now = el.getAttribute ? el.getAttribute('aria-valuenow') : null;
@@ -145,15 +161,15 @@ enum InjectJS {
       function scanAll(force) {
         if (window.__musePaused || document.hidden) return false;
         if (!force && isTyping()) return false;
-        var found = false;
+        // 按优先级命中一个就返回：以前会继续扫进度条/存储，后扫到的值把文字里读到的正确用量覆盖掉
         try {
           var body = document.body ? (document.body.textContent || '') : '';
           if (body.length > 60000) body = body.slice(-60000);
-          if (scanText(body)) found = true;
+          if (scanText(body)) return true;
         } catch (e) {}
-        if (scanBars()) found = true;
-        if (scanStorage()) found = true;
-        return found;
+        if (scanBars()) return true;
+        if (scanStorage()) return true;
+        return false;
       }
 
       function peekText(resp, cb) {
@@ -291,23 +307,27 @@ enum InjectJS {
         };
         XMLHttpRequest.prototype.send = function () {
           try {
-            this.addEventListener('load', function () {
-              try {
-                if (window.__musePaused) return;
-                if (this.__museUrl) {
-                  var xu = new URL(this.__museUrl, location.href);
-                  if (xu.origin !== location.origin) return;
-                }
-                var rt = this.responseType;
-                var t = '';
-                if (rt === '' || rt === 'text') t = this.responseText || '';
-                else if (rt === 'json' && this.response) t = JSON.stringify(this.response);
-                if (!t || t.length > 400000) return;
-                var xv = parsePercent(t);
-                if (xv !== null) send(xv, 'xhr');
-                else scanText(t);
-              } catch (e) {}
-            });
+            // 同一个 XHR 多次 send 时不要重复挂 load 监听
+            if (!this.__museLoadHooked) {
+              this.__museLoadHooked = true;
+              this.addEventListener('load', function () {
+                try {
+                  if (window.__musePaused) return;
+                  if (this.__museUrl) {
+                    var xu = new URL(this.__museUrl, location.href);
+                    if (xu.origin !== location.origin) return;
+                  }
+                  var rt = this.responseType;
+                  var t = '';
+                  if (rt === '' || rt === 'text') t = this.responseText || '';
+                  else if (rt === 'json' && this.response) t = JSON.stringify(this.response);
+                  if (!t || t.length > 400000) return;
+                  var xv = parsePercent(t);
+                  if (xv !== null) send(xv, 'xhr');
+                  else scanText(t);
+                } catch (e) {}
+              });
+            }
           } catch (e) {}
           return xhrSend.apply(this, arguments);
         };
@@ -317,19 +337,22 @@ enum InjectJS {
         return scanAll(true);
       };
 
+      // 返回字符串状态：'sent' / 'throttled' / 'no-action' / 'typing' / 'paused'
       window.__museReplayUsage = function () {
-        if (window.__musePaused || !rawFetch) return false;
-        var action = null, body = null;
+        if (window.__musePaused || !rawFetch) return 'paused';
+        var action = null, body = null, savedAt = 0;
         try {
           action = localStorage.getItem('__museUsageAction');
           body = localStorage.getItem('__museUsageBody');
+          savedAt = parseInt(localStorage.getItem('__museLastReplay') || '0', 10) || 0;
         } catch (e) {}
-        if (!action || body == null) return false;
+        if (!action || body == null) return 'no-action';
         var now = Date.now();
-        // 与 v1.8 一致：10 分钟一次；打字中延后，等下一轮 tick 再补
-        if (now - lastRefresh < 600000) return false;
-        if (isTyping()) return false;
+        // 10 分钟一次；时间戳也存 localStorage，刷新页面不会把节流清零
+        if (now - Math.max(lastRefresh, savedAt) < 600000) return 'throttled';
+        if (isTyping()) return 'typing';
         lastRefresh = now;
+        try { localStorage.setItem('__museLastReplay', String(now)); } catch (e) {}
         try {
           rawFetch('/', {
             method: 'POST',
@@ -344,8 +367,8 @@ enum InjectJS {
               localStorage.removeItem('__museUsageBody');
             } catch (e) {}
           }).catch(function () {});
-          return true;
-        } catch (e) { return false; }
+          return 'sent';
+        } catch (e) { return 'no-action'; }
       };
 
       window.__museSetPaused = function (on) {
@@ -371,32 +394,68 @@ enum InjectJS {
         window.__museReplayEnabled = !!on;
       };
 
+      function isVisible(el) {
+        try {
+          if (!el || el.disabled || el.readOnly) return false;
+          var r = el.getBoundingClientRect();
+          return r.width > 2 && r.height > 2;
+        } catch (e) { return false; }
+      }
+
+      function pickTextTarget() {
+        // 先找多行输入框/富文本框（聊天框），再退回单行输入框（避免把搜索框当聊天框填进去）
+        var multi = document.querySelectorAll('textarea, [contenteditable="true"]');
+        for (var i = 0; i < multi.length; i++) {
+          var m = multi[i];
+          if (m.type === 'file' || m.type === 'hidden') continue;
+          if (isVisible(m)) return m;
+        }
+        var single = document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])');
+        for (var j = 0; j < single.length; j++) {
+          var s = single[j];
+          if (s.type === 'file' || s.type === 'hidden') continue;
+          if (isVisible(s)) return s;
+        }
+        return null;
+      }
+
+      function fillText(el, text) {
+        try { el.focus(); } catch (e) {}
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          try {
+            var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && desc.set) desc.set.call(el, text);
+            else el.value = text;
+          } catch (e) { try { el.value = text; } catch (e2) {} }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          return true;
+        }
+        try {
+          if (!document.execCommand('insertText', false, text)) throw new Error('execCommand');
+        } catch (e) {
+          try {
+            el.textContent = text;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          } catch (e2) { return false; }
+        }
+        return true;
+      }
+
       window.__museInject = function (items) {
         try {
+          items = items || [];
           var inputs = Array.prototype.slice.call(document.querySelectorAll('input[type="file"]'));
-          if (inputs.length === 0) {
-            var texts = items.filter(function (i) { return i.text != null; });
-            if (texts.length === items.length && texts.length > 0) {
-              var ta = document.querySelector('textarea') || document.querySelector('[contenteditable="true"]');
-              if (ta) {
-                var joined = texts.map(function (i) { return i.text; }).join('\n');
-                ta.focus();
-                if (ta.tagName === 'TEXTAREA' || ta.tagName === 'INPUT') {
-                  try {
-                    var proto = ta.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
-                    if (desc && desc.set) desc.set.call(ta, joined);
-                    else ta.value = joined;
-                  } catch (e) { try { ta.value = joined; } catch (e2) {} }
-                  ta.dispatchEvent(new Event('input', { bubbles: true }));
-                } else {
-                  document.execCommand('insertText', false, joined);
-                }
-                return { ok: true, mode: 'text' };
-              }
+          var allText = items.length > 0 && items.every(function (i) { return i.text != null; });
+          // 纯文本优先填页面文本框；页面有上传控件但没文本框时再退回成 text.txt 走上传
+          if (allText) {
+            var target = pickTextTarget();
+            if (target && fillText(target, items.map(function (i) { return i.text; }).join('\n'))) {
+              return { ok: true, mode: 'text' };
             }
-            return { ok: false, mode: 'no-input' };
+            if (inputs.length === 0) return { ok: false, mode: 'no-input' };
           }
+          if (inputs.length === 0) return { ok: false, mode: 'no-input' };
 
           var dt = new DataTransfer();
           for (var k = 0; k < items.length; k++) {
@@ -421,11 +480,15 @@ enum InjectJS {
         }
       };
 
-      setInterval(scanAll, 15000);
+      setInterval(function () { scanAll(false); }, 15000);
       document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) scanAll();
+        if (!document.hidden) scanAll(false);
       });
-      setTimeout(scanAll, 2000);
+      setTimeout(function () { scanAll(false); }, 2000);
+      // 起始就是暂停状态时，把暂停样式和媒体暂停也立即套上（之前只在切开关时才做）
+      if (window.__musePaused) {
+        try { window.__museSetPaused(true); } catch (e) {}
+      }
     })();
     """#
 }

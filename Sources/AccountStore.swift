@@ -65,9 +65,12 @@ final class AccountStore: ObservableObject {
         return account
     }
 
+    /// 只更新名称/头像/备注，不整体替换 account（避免用列表里的旧快照覆盖已更新的 cookies）
     func update(_ account: Account) {
         mutate(id: account.id) { existing in
-            existing = account
+            existing.name = account.name
+            existing.emoji = account.emoji
+            existing.note = account.note
         }
     }
 

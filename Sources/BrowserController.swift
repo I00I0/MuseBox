@@ -14,15 +14,22 @@ final class BrowserController: NSObject, ObservableObject {
     @Published var status: String = ""
     @Published var isLoading = false
     @Published var currentHost = ""
-    @Published var paused = false
+    @Published var paused = UserDefaults.standard.bool(forKey: "musePaused")
     @Published var textSelectEnabled: Bool = (UserDefaults.standard.object(forKey: "museTextSelect") as? Bool) ?? true
-    @Published var replayEnabled = false
+    @Published var replayEnabled = UserDefaults.standard.bool(forKey: "museReplay")
 
     private var usageFile: URL
     private var replayTimer: Timer?
     private var switching = false
+    /// 每个账号一个独立的非持久 WKWebsiteDataStore（切号重建 WebView，localStorage/IndexedDB/缓存互不串号）
     private var stores: [UUID: WKWebsiteDataStore] = [:]
     private var activeAccountID: UUID?
+    /// 切号过程中被要求“删除当前账号后重建”，等切号收尾再执行
+    private var pendingReload = false
+    /// 没有账号时的访客存储，同样用非持久，避免残留旧的站点数据
+    private let guestStore = WKWebsiteDataStore.nonPersistent()
+    /// 当前 webView 里注入脚本所锁定的站点域名（改站点地址后需要重建 webView 才会生效）
+    private var bootHost = ""
 
     private override init() {
         _webView = Published(initialValue: WKWebView())
@@ -59,11 +66,11 @@ final class BrowserController: NSObject, ObservableObject {
         startReplayTimer()
         activeAccountID = store.currentID
         webView = makeWebView(for: store.currentAccount)
+        if paused { status = "已暂停" }
     }
 
-    /// 每个账号一个独立的非持久 WKWebsiteDataStore；没有账号时用系统默认存储
     private func dataStore(for accountID: UUID?) -> WKWebsiteDataStore {
-        guard let id = accountID else { return .default() }
+        guard let id = accountID else { return guestStore }
         if let existing = stores[id] { return existing }
         let created = WKWebsiteDataStore.nonPersistent()
         stores[id] = created
@@ -74,15 +81,34 @@ final class BrowserController: NSObject, ObservableObject {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = dataStore(for: account?.id)
+
+        // 起始配置（文本选中 / 暂停 / 自动重放）在页面第一个脚本执行前就位，
+        // 不依赖 didFinish 再补 evaluate，避免启动瞬间的扫描/动画先跑起来
+        let host = (URL(string: store.homeURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "").lowercased()
+        let boot: [String: Any] = [
+            "textSelect": textSelectEnabled,
+            "paused": paused,
+            "replay": replayEnabled,
+            "host": host
+        ]
+        let bootJSON = (try? JSONSerialization.data(withJSONObject: boot))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        bootHost = host
+        let bootScript = WKUserScript(source: "window.__museBoot = \(bootJSON);",
+                                      injectionTime: .atDocumentStart,
+                                      forMainFrameOnly: true)
+
         let scriptController = WKUserContentController()
         config.userContentController = scriptController
         scriptController.add(self, name: "muse")
+        scriptController.addUserScript(bootScript)
         scriptController.addUserScript(WKUserScript(source: InjectJS.textSelect,
                                                     injectionTime: .atDocumentStart,
                                                     forMainFrameOnly: true))
         scriptController.addUserScript(WKUserScript(source: InjectJS.pageBridge,
                                                     injectionTime: .atDocumentEnd,
                                                     forMainFrameOnly: true))
+
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = self
         view.allowsBackForwardNavigationGestures = true
@@ -104,13 +130,15 @@ final class BrowserController: NSObject, ObservableObject {
 
     /// 从后台回来时检查页面是否变成空白/进程挂了，必要时自动重载
     @objc private func checkPageAlive() {
-        guard webView.url != nil, !switching, !isLoading else { return }
-        webView.evaluateJavaScript("(function(){try{var b=document.body;return b?((b.innerText||'').trim().length)+':'+b.childElementCount):'-1'}catch(e){return '-1'}})()") { [weak self] result, error in
-            guard let self = self else { return }
+        // 只检查当前 webView；回调里按实例校验，避免回前台瞬间刚切完号导致误重载
+        let view = webView
+        guard view.url != nil, !switching, !isLoading else { return }
+        view.evaluateJavaScript("(function(){try{var b=document.body;if(!b)return '-1';return ((b.innerText||'').trim().length)+':'+b.childElementCount}catch(e){return '-1'}})()") { [weak self, weak view] result, error in
+            guard let self = self, let view = view, view === self.webView else { return }
             if error != nil { return }
             if let s = result as? String, s == "0:0" {
                 self.status = "页面空白，正在重新加载"
-                self.webView.reload()
+                view.reload()
             }
         }
     }
@@ -118,7 +146,7 @@ final class BrowserController: NSObject, ObservableObject {
     // MARK: - 导航
 
     func ensureStarted() {
-        guard webView.url == nil else { return }
+        guard webView.url == nil, !switching else { return }
         if let account = store.currentAccount, !account.cookies.isEmpty {
             restoreCookies(account.cookies, into: webView.configuration.websiteDataStore) { [weak self] in
                 self?.loadHome()
@@ -136,13 +164,32 @@ final class BrowserController: NSObject, ObservableObject {
             return
         }
         status = "加载 \(host)"
+        // 站点域名变了：注入脚本按域名锁定，需要重建 webView 让新域名生效
+        if host.lowercased() != bootHost, !switching {
+            switching = true
+            installFresh(for: store.currentAccount) { [weak self] in
+                self?.finishSwitch()
+            }
+            return
+        }
         var request = URLRequest(url: url)
         if reloadCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
         webView.load(request)
     }
 
     func reload() {
-        webView.reload()
+        // 站点地址的域名改过：按新域名重建页面，而不是 reload 旧地址
+        let targetHost = (URL(string: store.homeURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "").lowercased()
+        if !targetHost.isEmpty, targetHost != bootHost {
+            loadHome()
+            return
+        }
+        // 还没成功加载过（url 为空）时 reload() 什么都不做，直接回首页
+        if webView.url == nil {
+            loadHome()
+        } else {
+            webView.reload()
+        }
     }
 
     // MARK: - 账号切换 + cookie 快照
@@ -154,37 +201,103 @@ final class BrowserController: NSObject, ObservableObject {
             status = "已是当前账号 \(account.emoji) \(account.name)"
             return
         }
-        guard !switching else { return }
+        guard !switching else {
+            status = "正在切换账号，请稍候"
+            return
+        }
         switching = true
+        let wasGuest = activeAccountID == nil
+        let guestView = webView
+        // 先把待切账号读出来；若等待快照期间账号被删，就直接结束
         snapshotCurrent { [weak self] in
             guard let self = self else { return }
-            let latest = self.store.accounts.first(where: { $0.id == account.id }) ?? account
-            let newWeb = self.makeWebView(for: latest)
-            self.restoreCookies(latest.cookies, into: newWeb.configuration.websiteDataStore) { [weak self] in
-                guard let self = self else { return }
-                self.webView = newWeb
-                self.activeAccountID = latest.id
-                self.store.select(latest.id)
-                self.status = "已切换到 \(latest.emoji) \(latest.name)"
-                self.loadHome(reloadCache: true)
-                self.switching = false
+            guard let latest = self.store.accounts.first(where: { $0.id == account.id }) else {
+                // 目标账号已不存在：回退到当前账号重建 WebView，避免界面停在旧账号
+                self.installFresh(for: self.store.currentAccount) { [weak self] in
+                    self?.finishSwitch()
+                }
+                return
+            }
+            if wasGuest, latest.cookies.isEmpty, guestView.url != nil, guestView === self.webView {
+                // 访客页面已登录后第一次添加/切换账号：把访客的 cookie 接给目标账号，免得重新登录
+                self.collectCookies(from: guestView.configuration.websiteDataStore) { [weak self] records in
+                    guard let self = self else { return }
+                    self.store.mutate(id: latest.id) { $0.cookies = records }
+                    var target = latest
+                    target.cookies = records
+                    self.installSwitch(to: target)
+                }
+            } else {
+                self.installSwitch(to: latest)
+            }
+        }
+    }
+
+    /// 换用目标账号的 Store/WebView、回填 cookie、回首页
+    private func installSwitch(to account: Account) {
+        let newWeb = makeWebView(for: account)
+        restoreCookies(account.cookies, into: newWeb.configuration.websiteDataStore) { [weak self] in
+            guard let self = self else { return }
+            // 等待回填 cookie 期间目标账号可能已被删除：不能把 currentID 指回已删除的账号
+            guard let still = self.store.accounts.first(where: { $0.id == account.id }) else {
+                self.installFresh(for: self.store.currentAccount) { [weak self] in
+                    self?.finishSwitch()
+                }
+                return
+            }
+            self.webView = newWeb
+            self.activeAccountID = still.id
+            self.store.select(still.id)
+            self.usage = nil
+            self.status = "已切换到 \(still.emoji) \(still.name)"
+            self.loadHome(reloadCache: true)
+            self.finishSwitch()
+        }
+    }
+
+    /// 读取某个存储里的 cookie 并转成快照记录
+    private func collectCookies(from dataStore: WKWebsiteDataStore, completion: @escaping ([CookieRecord]) -> Void) {
+        dataStore.httpCookieStore.getAllCookies { cookies in
+            let records = cookies.compactMap { CookieRecord($0) }
+            if Thread.isMainThread {
+                completion(records)
+            } else {
+                DispatchQueue.main.async { completion(records) }
             }
         }
     }
 
     /// 删除当前账号后调用：换成新当前账号（或访客）的 Store/WebView 并重新加载
     func reloadForCurrentAccount() {
-        guard !switching else { return }
+        guard !switching else {
+            pendingReload = true
+            return
+        }
         switching = true
-        let target = store.currentAccount
-        let newWeb = makeWebView(for: target)
-        restoreCookies(target?.cookies ?? [], into: newWeb.configuration.websiteDataStore) { [weak self] in
+        installFresh(for: store.currentAccount) { [weak self] in
+            self?.finishSwitch()
+        }
+    }
+
+    private func finishSwitch() {
+        switching = false
+        if pendingReload {
+            pendingReload = false
+            reloadForCurrentAccount()
+        }
+    }
+
+    /// 用给定账号的存储新建 WebView、回填 cookie、装回容器并重新加载首页
+    private func installFresh(for account: Account?, completion: @escaping () -> Void) {
+        let newWeb = makeWebView(for: account)
+        restoreCookies(account?.cookies ?? [], into: newWeb.configuration.websiteDataStore) { [weak self] in
             guard let self = self else { return }
             self.webView = newWeb
-            self.activeAccountID = target?.id
+            self.activeAccountID = account?.id
+            self.usage = nil
             self.status = ""
             self.loadHome(reloadCache: true)
-            self.switching = false
+            completion()
         }
     }
 
@@ -194,24 +307,23 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func snapshotCurrent(completion: @escaping () -> Void) {
-        guard let id = store.currentID else {
+        // 同步取当前 WebView：切号时调用方拿到的仍是旧账号那一个，cookie 不会写错账号
+        let view = webView
+        // 当前 WebView 必须确实属于 currentID 这个账号（例如刚添加首个账号时 currentID 已指向新账号，
+        // 但容器里还是访客 WebView，此时不能把访客 cookie 存进新账号）
+        guard let id = store.currentID, activeAccountID == id, view.url != nil else {
             completion()
             return
         }
-        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
-        cookieStore.getAllCookies { [weak self] cookies in
-            let finish = {
-                guard let self = self else {
-                    completion()
-                    return
-                }
-                let records = cookies.compactMap { CookieRecord($0) }
-                self.store.mutate(id: id) { account in
-                    account.cookies = records
-                }
+        collectCookies(from: view.configuration.websiteDataStore) { [weak self] records in
+            guard let self = self else {
                 completion()
+                return
             }
-            if Thread.isMainThread { finish() } else { DispatchQueue.main.async(execute: finish) }
+            self.store.mutate(id: id) { account in
+                account.cookies = records
+            }
+            completion()
         }
     }
 
@@ -238,42 +350,71 @@ final class BrowserController: NSObject, ObservableObject {
     }
 
     func clearWebCache() {
-        let dataStore = webView.configuration.websiteDataStore
         let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeOfflineWebApplicationCache]
-        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) {
-            DispatchQueue.main.async { [weak self] in
-                self?.status = "已清理网页缓存（登录态保留）"
-            }
+        // 每个账号的独立存储都清，避免只清了当前账号
+        var targets = Array(stores.values)
+        targets.append(webView.configuration.websiteDataStore)
+        targets.append(guestStore)
+        let group = DispatchGroup()
+        for target in targets {
+            group.enter()
+            target.removeData(ofTypes: types, modifiedSince: .distantPast) { group.leave() }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.status = "已清理网页缓存（登录态保留）"
         }
     }
 
     func setReplay(_ on: Bool) {
         replayEnabled = on
+        UserDefaults.standard.set(on, forKey: "museReplay")
         let lit = on ? "true" : "false"
         webView.evaluateJavaScript("window.__museSetReplay && window.__museSetReplay(\(lit))", completionHandler: nil)
     }
 
     func setPaused(_ on: Bool) {
         paused = on
+        UserDefaults.standard.set(on, forKey: "musePaused")
         let lit = on ? "true" : "false"
         webView.evaluateJavaScript("window.__museSetPaused && window.__museSetPaused(\(lit))", completionHandler: nil)
         status = on ? "已暂停" : "已恢复"
     }
 
     func replayUsage() {
+        // 页面没加载完/加载失败时 evaluate 会静默返回 nil，这里直接给出明确提示
+        guard webView.url != nil, !switching, !isLoading else {
+            status = "页面还没准备好"
+            return
+        }
+        if paused {
+            status = "已暂停：先取消「暂停注入与用量刷新」再读取"
+            return
+        }
         webView.evaluateJavaScript("window.__museScanNow ? window.__museScanNow() : false") { [weak self] result, _ in
             guard let self = self else { return }
             if let found = result as? Bool, found {
                 self.status = "已从当前页面读取用量"
                 return
             }
-            self.webView.evaluateJavaScript("window.__museReplayUsage ? window.__museReplayUsage() : false") { [weak self] result, error in
+            self.webView.evaluateJavaScript("window.__museReplayUsage ? window.__museReplayUsage() : 'no-script'") { [weak self] result, error in
                 guard let self = self else { return }
                 if error != nil {
                     self.status = "页面还没准备好"
                     return
                 }
-                if let ok = result as? Bool, !ok {
+                let state = (result as? String) ?? "no-script"
+                switch state {
+                case "sent":
+                    self.status = "已发送刷新请求，稍等片刻看结果"
+                case "throttled":
+                    self.status = "10 分钟内已刷新过，稍后再试"
+                case "typing":
+                    self.status = "正在输入，稍后再试"
+                case "paused":
+                    self.status = "已暂停：先取消「暂停注入与用量刷新」再读取"
+                case "no-script":
+                    self.status = "页面还没准备好"
+                default:
                     self.status = "没读到用量：可在网页里打开 设置 → General → Usage 后再点这里"
                 }
             }
@@ -329,7 +470,7 @@ final class BrowserController: NSObject, ObservableObject {
         replayTimer?.invalidate()
         // 30s tick；真正的频率由页面脚本里的 10 分钟节流 + 打字延后决定
         let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            guard let self = self, self.replayEnabled, !self.paused else { return }
+            guard let self = self, self.replayEnabled, !self.paused, !self.switching else { return }
             self.webView.evaluateJavaScript("window.__museReplayUsage && window.__museReplayUsage()", completionHandler: nil)
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -339,6 +480,7 @@ final class BrowserController: NSObject, ObservableObject {
     private func loadUsageHistory() {
         guard let data = try? Data(contentsOf: usageFile),
               let points = try? JSONDecoder().decode([UsagePoint].self, from: data) else { return }
+        // 历史是跨账号混着记的，只用于留档，不在启动时拿来占位（否则可能显示成别的账号的用量）
         history = points
     }
 
@@ -360,12 +502,6 @@ final class BrowserController: NSObject, ObservableObject {
         }
         status = "用量 \(Int(value))% · 来自 \(source)"
     }
-
-    func clearHistory() {
-        history = []
-        usage = nil
-        saveUsageHistory()
-    }
 }
 
 // MARK: - WKScriptMessageHandler
@@ -373,6 +509,8 @@ final class BrowserController: NSObject, ObservableObject {
 extension BrowserController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        // 切号重建期间，旧页面残留的消息一律丢弃，绝不写进新账号/当前账号
+        guard !switching, message.webView === webView else { return }
         let value = body["value"] as? Double
         let source = (body["source"] as? String) ?? "dom"
         let text = (body["text"] as? String) ?? ""
@@ -391,10 +529,13 @@ extension BrowserController: WKScriptMessageHandler {
 
 extension BrowserController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
         isLoading = true
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // 旧 WebView 的迟到回调不能覆盖新 WebView 的状态
+        guard webView === self.webView else { return }
         isLoading = false
         currentHost = webView.url?.host ?? ""
         if status.hasPrefix("加载 ") { status = "" }
@@ -410,17 +551,19 @@ extension BrowserController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
         isLoading = false
         handle(error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
         isLoading = false
         handle(error)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard !switching else { return }
+        guard webView === self.webView, !switching else { return }
         status = "页面进程已退出，正在重新加载"
         if webView.url != nil {
             webView.reload()

@@ -79,6 +79,7 @@ struct BrowserTab: View {
             } else {
                 ZStack(alignment: .top) {
                     WebViewContainer(webView: browser.webView)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if browser.isLoading {
                         ProgressView()
                             .padding(8)
@@ -204,6 +205,7 @@ struct BrowserTab: View {
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 
     private func handleFiles(_ urls: [URL]) {
@@ -292,7 +294,7 @@ struct AccountsTab: View {
     @State private var newName = ""
     @State private var newEmoji = "🙂"
 
-    private let emojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀", "🍀", "⭐️"]
+    private let emojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀", "🍀", "⭐️", "🐶", "🐰", "🌙", "🎧"]
 
     var body: some View {
         NavigationView {
@@ -370,18 +372,24 @@ struct AccountsTab: View {
 
     private var addSheet: some View {
         NavigationView {
-            Form {
-                Section("名称") {
-                    TextField("账号名", text: $newName)
-                }
-                Section("头像") {
-                    TextField("emoji", text: $newEmoji)
-                    HStack(spacing: 10) {
-                        ForEach(emojiChoices, id: \.self) { choice in
-                            Button(choice) { newEmoji = choice }.font(.title3)
-                        }
+            // 不用 Form/List：List 同一行里的多个 Button 会同时触发（点哪个都是最后一个），
+            // emoji 网格整行放在 ScrollView + VStack 里，每项才是独立可点的
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("名称").font(.footnote).foregroundColor(.secondary)
+                        TextField("账号名", text: $newName)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("头像 emoji（可直接输入或点下面选择）")
+                            .font(.footnote).foregroundColor(.secondary)
+                        TextField("emoji", text: $newEmoji)
+                            .textFieldStyle(.roundedBorder)
+                        EmojiPicker(selection: $newEmoji, choices: emojiChoices)
                     }
                 }
+                .padding(16)
             }
             .navigationTitle("添加账号")
             .navigationBarTitleDisplayMode(.inline)
@@ -391,7 +399,8 @@ struct AccountsTab: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("添加") {
-                        let account = store.add(name: newName, emoji: newEmoji)
+                        let trimmedEmoji = newEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let account = store.add(name: newName, emoji: trimmedEmoji.isEmpty ? "🙂" : trimmedEmoji)
                         activeSheet = nil
                         browser.switchTo(account)
                     }
@@ -417,6 +426,8 @@ struct EditAccountSheet: View {
     @State private var emoji: String
     @State private var note: String
 
+    private let emojiChoices = ["🙂", "😎", "🐱", "🦊", "🐼", "🚀", "🍀", "⭐️", "🐶", "🐰", "🌙", "🎧"]
+
     init(account: Account) {
         self.account = account
         _name = State(initialValue: account.name)
@@ -426,16 +437,28 @@ struct EditAccountSheet: View {
 
     var body: some View {
         NavigationView {
-            Form {
-                Section("名称") {
-                    TextField("账号名", text: $name)
+            // 和添加页一样走 ScrollView + VStack，避免 Form 行内多按钮互相抢点击
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("名称").font(.footnote).foregroundColor(.secondary)
+                        TextField("账号名", text: $name)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("头像 emoji（可直接输入或点下面选择）")
+                            .font(.footnote).foregroundColor(.secondary)
+                        TextField("emoji", text: $emoji)
+                            .textFieldStyle(.roundedBorder)
+                        EmojiPicker(selection: $emoji, choices: emojiChoices)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("备注（可选）").font(.footnote).foregroundColor(.secondary)
+                        TextField("备注", text: $note)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
-                Section("头像") {
-                    TextField("emoji", text: $emoji)
-                }
-                Section("备注") {
-                    TextField("备注（可选）", text: $note)
-                }
+                .padding(16)
             }
             .navigationTitle("编辑账号")
             .navigationBarTitleDisplayMode(.inline)
@@ -447,8 +470,9 @@ struct EditAccountSheet: View {
                     Button("保存") {
                         var updated = account
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedEmoji = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
                         updated.name = trimmed.isEmpty ? account.name : trimmed
-                        updated.emoji = emoji.isEmpty ? "🙂" : emoji
+                        updated.emoji = trimmedEmoji.isEmpty ? "🙂" : trimmedEmoji
                         updated.note = note
                         store.update(updated)
                         presentationMode.wrappedValue.dismiss()
@@ -526,13 +550,44 @@ struct SettingsTab: View {
     }
 
     private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "4"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.3"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "7"
         return "\(short) (\(build))"
     }
 }
 
 // MARK: - 小组件
+
+/// 头像选择器：显式用普通按钮样式 + 每项独立 contentShape，避免 Form/List 行里多个默认按钮
+/// 被合并成一个整行点击区（表现就是点哪个都只选中那一项）
+struct EmojiPicker: View {
+    @Binding var selection: String
+    let choices: [String]
+
+    private let columns = [GridItem(.adaptive(minimum: 40, maximum: 52), spacing: 8)]
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(choices, id: \.self) { choice in
+                Button {
+                    selection = choice
+                } label: {
+                    Text(choice)
+                        .font(.title3)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(selection == choice ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.12))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(choice)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
 
 struct UsageRing: View {
     let percent: Double?
@@ -579,7 +634,7 @@ struct UsageBar: View {
                     Capsule().fill(Color.secondary.opacity(0.18))
                     Capsule()
                         .fill(tint)
-                        .frame(width: max(6, geo.size.width * CGFloat(value) / 100))
+                        .frame(width: value <= 0 ? 0 : max(6, geo.size.width * CGFloat(value) / 100))
                 }
             }
             .frame(height: 8)

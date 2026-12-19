@@ -11,6 +11,8 @@ struct CookieRecord: Codable, Equatable {
 
     init?(_ cookie: HTTPCookie) {
         guard !cookie.name.isEmpty else { return nil }
+        // 已过期的 cookie 不再存快照（否则重启回填时已失效，还会让 getAllCookies 列表越存越脏）
+        if let exp = cookie.expiresDate, exp <= Date() { return nil }
         name = cookie.name
         value = cookie.value
         domain = cookie.domain
